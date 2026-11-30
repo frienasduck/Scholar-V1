@@ -1,6 +1,6 @@
 import "server-only";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { db } from "@/lib/db";
 import { isBetaAllowed } from "@/lib/auth/beta";
 import { clearDeveloperAccessSession } from "@/lib/auth/developer-access";
@@ -58,9 +58,26 @@ const cookieOptions = (maxAge: number) => ({
   maxAge,
 });
 
-async function revokeCurrentAuthSession() {
+export function extractBearerAuthToken(authHeader: string | null | undefined): string | null {
+  if (!authHeader) return null;
+  const match = /^Bearer\s+([A-Za-z0-9_-]{32,128})$/i.exec(authHeader.trim());
+  return match ? match[1] : null;
+}
+
+async function readAuthSessionToken(): Promise<string | null> {
   const store = await cookies();
-  const token = store.get(AUTH_COOKIE)?.value;
+  const cookieToken = store.get(AUTH_COOKIE)?.value;
+  if (cookieToken) return cookieToken;
+  try {
+    const headerStore = await headers();
+    return extractBearerAuthToken(headerStore.get("authorization"));
+  } catch {
+    return null;
+  }
+}
+
+async function revokeCurrentAuthSession() {
+  const token = await readAuthSessionToken();
   if (token) await db.session.deleteMany({ where: { tokenHash: hashSessionToken(token) } });
 }
 
@@ -81,11 +98,12 @@ export async function createAuthSession(user: { id: string; sessionVersion?: num
   store.set(AUTH_COOKIE, token, cookieOptions(AUTH_MAX_AGE));
   store.set(DEV_COOKIE, "", cookieOptions(0));
   await clearDeveloperAccessSession();
+  return { token, expiresAt };
 }
 
 /** Bind explicit account linking to this exact server-authenticated session. */
 export async function currentAuthSessionHash() {
-  const token = (await cookies()).get(AUTH_COOKIE)?.value;
+  const token = await readAuthSessionToken();
   return token ? hashSessionToken(token) : null;
 }
 
@@ -101,8 +119,7 @@ export async function clearAuthSession() {
 }
 
 export async function getSessionUser() {
-  const store = await cookies();
-  const token = store.get(AUTH_COOKIE)?.value;
+  const token = await readAuthSessionToken();
   if (!token) return null;
   const session = await db.session.findUnique({
     where: { tokenHash: hashSessionToken(token) },

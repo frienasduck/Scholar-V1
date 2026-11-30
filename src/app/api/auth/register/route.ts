@@ -16,6 +16,7 @@ const schema = z.object({
   password: z.string().min(8).max(128),
   name: z.string().trim().min(1).max(80),
   confirmPassword: z.string().max(128).optional(),
+  scholarClass: z.union([z.literal(9), z.literal(11)]).optional(),
 }).strict().refine((value) => value.confirmPassword === undefined || value.confirmPassword === value.password);
 
 export async function POST(request: NextRequest) {
@@ -38,12 +39,22 @@ export async function POST(request: NextRequest) {
       passwordHash,
       role: UserRole.USER,
       coins: 0,
-      currentScholarClass: 11,
+      currentScholarClass: input.data.scholarClass ?? 11,
     } }));
-    await createAuthSession(user);
+    const session = (await createAuthSession(user)) as { token?: string; expiresAt?: Date } | undefined;
+    const isAndroid = request.headers.get("x-scholar-client")?.trim().toLowerCase() === "android";
     // Delivery/configuration failure never blocks a legitimate public registration.
     const verificationScheduled = queueAuthEmail(user, "verify");
-    return NextResponse.json({ ok: true, verificationScheduled, user: { id: user.id, email: user.email, name: user.name, role: user.role } }, { headers: { "Cache-Control": "no-store" } });
+    return NextResponse.json(
+      {
+        ok: true,
+        verificationScheduled,
+        user: { id: user.id, email: user.email, name: user.name, role: user.role, currentScholarClass: user.currentScholarClass },
+        ...(session?.expiresAt ? { sessionExpiresAt: session.expiresAt.toISOString() } : {}),
+        ...(isAndroid && session?.token ? { sessionToken: session.token } : {}),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) {
     if (error instanceof RequestBodyError) return NextResponse.json({ error: error.code, message: error.message }, { status: error.status });
     if (error instanceof RateLimitError) return NextResponse.json({ error: "RATE_LIMITED", message: error.message }, { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } });

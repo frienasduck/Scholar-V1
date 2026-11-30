@@ -3,7 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { OAuth2Client, CodeChallengeMethod } from "google-auth-library";
 import { cookies } from "next/headers";
 import { db } from "@/lib/db";
-import { authBaseUrl, googleConfigured } from "./config";
+import * as authConfig from "./config";
 import { AuthFlowError } from "./flow-errors";
 import { validatedGoogleIdentity } from "./google-claims";
 import { currentAuthSessionHash, getSessionUser } from "./session";
@@ -15,13 +15,13 @@ export const authTokenHash = (value: string) => createHash("sha256").update(valu
 const randomToken = () => randomBytes(32).toString("base64url");
 
 function client(redirectUri: string) {
-  if (!googleConfigured()) throw new AuthFlowError("GOOGLE_NOT_CONFIGURED", "Google sign-in is not configured on this Scholar instance.", 503);
+  if (!authConfig.googleConfigured()) throw new AuthFlowError("GOOGLE_NOT_CONFIGURED", "Google sign-in is not configured on this Scholar instance.", 503);
   return new OAuth2Client({ clientId: process.env.GOOGLE_CLIENT_ID!.trim(), clientSecret: process.env.GOOGLE_CLIENT_SECRET!.trim(), redirectUri,
     transporterOptions: { timeout: 12_000, retry: false } });
 }
 
 export async function startGoogleAuth(intent: "signin" | "link") {
-  const redirectUri = `${authBaseUrl()}/api/auth/google/callback`;
+  const redirectUri = `${authConfig.authBaseUrl()}/api/auth/google/callback`;
   const oauth = client(redirectUri);
   const user = await getSessionUser();
   if (intent === "link" && !user) throw new AuthFlowError("SIGN_IN_REQUIRED", "Sign in to your existing Scholar account before connecting Google.", 401);
@@ -47,7 +47,7 @@ export async function consumeGoogleAttempt(state: string) {
   }
   const stateHash = authTokenHash(state), browserHash = authTokenHash(browser);
   const attempt = await db.oAuthAttempt.findUnique({ where: { stateHash } });
-  if (!attempt || attempt.browserHash !== browserHash || attempt.expiresAt <= new Date() || attempt.redirectUri !== `${authBaseUrl()}/api/auth/google/callback`) {
+  if (!attempt || attempt.browserHash !== browserHash || attempt.expiresAt <= new Date() || attempt.redirectUri !== `${authConfig.authBaseUrl()}/api/auth/google/callback`) {
     throw new AuthFlowError("GOOGLE_EXPIRED", "Google sign-in expired. Please start again.");
   }
   if (attempt.intent === "link") {
@@ -69,6 +69,64 @@ export async function exchangeGoogleIdentity(code: string, attempt: { redirectUr
   if (!tokens.id_token) throw new AuthFlowError("GOOGLE_FAILED", "Google did not return a valid identity.");
   const ticket = await oauth.verifyIdToken({ idToken: tokens.id_token, audience: process.env.GOOGLE_CLIENT_ID!.trim() });
   return validatedGoogleIdentity(ticket.getPayload(), { audience: process.env.GOOGLE_CLIENT_ID!.trim(), nonce: attempt.nonce });
+}
+
+/** Verify Android Credential Manager ID token against GOOGLE_ANDROID_SERVER_CLIENT_ID with SHA-256 nonce + single-use replay guard. */
+export async function verifyMobileGoogleIdToken(
+  idToken: string,
+  rawNonce: string,
+  intent: "signin" | "link" = "signin",
+  linkUserId: string | null = null,
+) {
+  const audience =
+    typeof authConfig.googleAndroidServerClientId === "function"
+      ? authConfig.googleAndroidServerClientId()
+      : (process.env.GOOGLE_ANDROID_SERVER_CLIENT_ID?.trim() || null);
+  if (!audience) {
+    throw new AuthFlowError(
+      "GOOGLE_ANDROID_NOT_CONFIGURED",
+      "Native Android Google Sign-In is not configured on this Scholar server yet.",
+      503,
+    );
+  }
+  const expectedNonce = createHash("sha256").update(rawNonce).digest("hex");
+  const oauth = new OAuth2Client({ clientId: audience, transporterOptions: { timeout: 12_000, retry: false } });
+  let payload;
+  try {
+    const ticket = await oauth.verifyIdToken({ idToken, audience });
+    payload = ticket.getPayload();
+  } catch {
+    throw new AuthFlowError("GOOGLE_INVALID_TOKEN", "Google ID token could not be verified. Please try signing in again.", 401);
+  }
+  let identity;
+  try {
+    identity = validatedGoogleIdentity(payload, { audience, nonce: expectedNonce });
+  } catch {
+    throw new AuthFlowError("GOOGLE_INVALID_CLAIMS", "Google account verification claims were invalid or expired.", 401);
+  }
+  const expMs = typeof payload?.exp === "number" ? payload.exp * 1000 : Date.now() + 10 * 60 * 1000;
+  await db.oAuthAttempt.deleteMany({ where: { expiresAt: { lte: new Date() } } }).catch(() => undefined);
+  try {
+    await db.oAuthAttempt.create({
+      data: {
+        stateHash: authTokenHash(`mobile-google:${idToken}`),
+        browserHash: authTokenHash(rawNonce),
+        nonce: expectedNonce,
+        codeVerifier: "mobile-credential-manager",
+        redirectUri: "android://credential-manager",
+        intent,
+        userId: intent === "link" ? linkUserId : null,
+        sessionHash: null,
+        expiresAt: new Date(Math.max(Date.now() + 60_000, expMs)),
+      },
+    });
+  } catch (error) {
+    if ((error as { code?: string }).code === "P2002") {
+      throw new AuthFlowError("GOOGLE_REPLAY", "This Google sign-in credential was already used. Please sign in again.", 401);
+    }
+    throw error;
+  }
+  return identity;
 }
 
 export async function resolveGoogleAccount(identity: { subject: string; email: string; name: string }, linkUserId: string | null, linkSessionHash: string | null = null) {

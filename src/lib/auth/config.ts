@@ -14,9 +14,23 @@ export function authBaseUrl() {
 export function googleConfigured() {
   return Boolean(process.env.GOOGLE_CLIENT_ID?.trim() && process.env.GOOGLE_CLIENT_SECRET?.trim());
 }
+export function googleAndroidServerClientId(): string | null {
+  const value = process.env.GOOGLE_ANDROID_SERVER_CLIENT_ID?.trim();
+  return value ? value : null;
+}
+export function mobileGoogleConfigured() {
+  return Boolean(googleAndroidServerClientId());
+}
 export function authEmailConfigured() {
   return Boolean(process.env.RESEND_API_KEY?.trim() && process.env.RESEND_FROM_EMAIL?.trim());
 }
 export function publicAuthConfig() {
-  return { registrationEnabled: true, googleConfigured: googleConfigured(), passwordResetConfigured: authEmailConfigured(), emailVerificationConfigured: authEmailConfigured() };
+  return {
+    registrationEnabled: true,
+    googleConfigured: googleConfigured(),
+    mobileGoogleConfigured: mobileGoogleConfigured(),
+    androidGoogleServerClientId: googleAndroidServerClientId(),
+    passwordResetConfigured: authEmailConfigured(),
+    emailVerificationConfigured: authEmailConfigured(),
+  };
 }

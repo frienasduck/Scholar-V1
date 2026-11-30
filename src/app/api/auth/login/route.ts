@@ -27,8 +27,17 @@ export async function POST(request: NextRequest) {
     if (!user || !passwordValid) {
       return accountError("INVALID_CREDENTIALS", "Incorrect email or password.", 401);
     }
-    await createAuthSession(user);
-    return NextResponse.json({ ok: true, user: { id: user.id, email: user.email, name: user.name, role: user.role, currentScholarClass: user.currentScholarClass } }, { headers: { "Cache-Control": "no-store" } });
+    const session = (await createAuthSession(user)) as { token?: string; expiresAt?: Date } | undefined;
+    const isAndroid = request.headers.get("x-scholar-client")?.trim().toLowerCase() === "android";
+    return NextResponse.json(
+      {
+        ok: true,
+        user: { id: user.id, email: user.email, name: user.name, role: user.role, currentScholarClass: user.currentScholarClass },
+        ...(session?.expiresAt ? { sessionExpiresAt: session.expiresAt.toISOString() } : {}),
+        ...(isAndroid && session?.token ? { sessionToken: session.token } : {}),
+      },
+      { headers: { "Cache-Control": "no-store" } },
+    );
   } catch (error) {
     if (error instanceof RequestBodyError) return NextResponse.json({ error: error.code, message: error.message }, { status: error.status });
     if (error instanceof RateLimitError) return NextResponse.json({ error: "RATE_LIMITED", message: error.message }, { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } });

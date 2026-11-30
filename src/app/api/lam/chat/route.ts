@@ -4,7 +4,6 @@ import { requestedBookRange } from "@/lib/ebooks/contracts";
 import { retrievalPrompt } from "@/lib/resources/engine";
 import { chapterContext, citationFooter, citationStream } from "@/lib/resources/grounding";
 import { z } from "zod";
-import { streamGroqText } from "@/lib/ai/groq";
 import { AIProviderError } from "@/lib/ai/errors";
 import { AIRequestBodyError, readBoundedAIJSON } from "@/lib/ai/request";
 import { LAM_MODES } from "@/lib/lam/types";
@@ -12,13 +11,22 @@ import { SCHOLAR_AI_FORMATTING_RULES } from "@/lib/ai/formatting";
 import { checkAssistantAccess } from "@/lib/ai/access";
 import { db } from "@/lib/db";
 import { loadLiveTutorMemoryContext } from "@/lib/live-tutor/memory";
-import { liveTutorProviderStatus, streamLiveTutorText } from "@/lib/live-tutor/providers";
+import { liveTutorProviderStatus, streamLamSmartRoutedText } from "@/lib/live-tutor/providers";
 import { LIVE_TUTOR_MODES, LIVE_TUTOR_PERSONALITIES, LIVE_TUTOR_PROVIDERS, PERSONALITY_BEHAVIOR } from "@/lib/live-tutor/types";
 import { validateLiveTutorMessageScope, validateLiveTutorSessionScope } from "@/lib/live-tutor/session-scope";
 import { savedPreferencesSchema } from "@/lib/personalization/schema";
 import { lamContext, responseDetail } from "@/lib/personalization/engine";
 import { getUserAISettings } from "@/lib/ai/user-provider";
 import { resolveUserEntitlements } from "@/lib/subscriptions/entitlements";
+import {
+  buildLamModelCatalogue,
+  getDailyLamMessageLimit,
+  getMaxLamOutputTokens,
+  stripStudentPiiForProvider,
+  tryAcquireLamStreamSlot,
+} from "@/lib/ai/provider-registry";
+import { isPluginPlus, pluginPlusRequirement } from "@/lib/lam/plugin-prompts";
+import { enforceRateLimit, RateLimitError } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -41,6 +49,8 @@ const schema = z.object({
   pageContext: pageContextSchema,
   messages: z.array(z.object({ role: z.enum(["user", "assistant"]), content: z.string().trim().min(1).max(8_000) }).strict()).max(12),
   responseDetail: z.enum(["quick", "balanced", "detailed", "step-by-step"]).optional(),
+  routingMode: z.enum(["auto", "flash", "think", "vision"]).optional(),
+  pluginId: z.string().trim().max(64).optional(),
   reminderSummary: z.string().trim().max(2_000).optional(),
   liveTutor: z.object({
     sessionId: z.string().trim().min(8).max(100),
@@ -85,10 +95,50 @@ export async function POST(request: NextRequest) {
   const [userAI, entitlements] = await Promise.all([getUserAISettings(access.user.id), resolveUserEntitlements(access.user.id)]);
   const custom = userAI?.scopes.includes("lam") && (!input.liveTutor || ["auto", userAI.provider].includes(input.liveTutor.provider)) && (!input.liveTutor?.model || input.liveTutor.model === userAI.model) ? userAI : null;
   const platformPremium = entitlements.plan !== "FREE";
+
+  const detectedPluginId = input.pluginId?.trim().toLowerCase()
+    || /^@([a-z0-9-]{2,50})\b/i.exec(input.message.trim())?.[1]?.toLowerCase()
+    || undefined;
+  if (detectedPluginId) {
+    const plusCap = pluginPlusRequirement(detectedPluginId);
+    const requiresPlusPlugin = Boolean(plusCap) || isPluginPlus({ id: detectedPluginId });
+    if (requiresPlusPlugin && !platformPremium) {
+      return NextResponse.json({ ok: false, error: "This LAM AI plugin requires Scholar Plus." }, { status: 403 });
+    }
+  }
+
+  try {
+    const dailyCap = getDailyLamMessageLimit(platformPremium);
+    await enforceRateLimit(`lam-daily:${access.user.id}`, "lam-daily", dailyCap, 24 * 60 * 60 * 1000);
+  } catch (error) {
+    if (error instanceof RateLimitError) {
+      return NextResponse.json(
+        { ok: false, error: `Daily LAM AI limit reached for your plan (${getDailyLamMessageLimit(platformPremium)}/day). Try again later or upgrade to Scholar Plus.` },
+        { status: 429, headers: { "Retry-After": String(error.retryAfterSeconds) } },
+      );
+    }
+  }
+
+  const releaseStreamSlot = tryAcquireLamStreamSlot(access.user.id, 2);
+  if (!releaseStreamSlot) {
+    return NextResponse.json(
+      { ok: false, error: "You already have active LAM AI responses streaming. Wait for one to finish or cancel it first." },
+      { status: 429, headers: { "Retry-After": "3" } },
+    );
+  }
+
+  let streamReturned = false;
+  try {
   if (input.liveTutor?.model) {
     const selected = liveTutorProviderStatus().find((item) => item.id === input.liveTutor?.provider);
-    const valid = custom ? input.liveTutor.model === custom.model : Boolean(selected?.models?.includes(input.liveTutor.model) && (platformPremium || (selected.id === "groq" && selected.model === input.liveTutor.model)));
-    if (!valid) return NextResponse.json({ ok: false, error: "This model is not available for your selected provider and plan." }, { status: 403 });
+    const catalogueMatch = buildLamModelCatalogue({ plan: entitlements.plan, custom: custom ? { provider: custom.provider, model: custom.model } : null })
+      .some((entry) => entry.available && entry.provider === input.liveTutor?.provider && entry.model === input.liveTutor?.model);
+    const valid = custom
+      ? input.liveTutor.model === custom.model
+      : catalogueMatch || Boolean(selected?.models?.includes(input.liveTutor.model) && (platformPremium || (selected.id === "groq" && selected.model === input.liveTutor.model)));
+    if (!valid) {
+      return NextResponse.json({ ok: false, error: "This model is not available for your selected provider and plan." }, { status: 403 });
+    }
   }
   if (!custom && input.liveTutor && !platformPremium && !["auto", "groq"].includes(input.liveTutor.provider)) {
     return NextResponse.json({ ok: false, error: "Gemini and NVIDIA platform models require Scholar Plus. Add your own key to use them on Free." }, { status: 403 });
@@ -167,45 +217,51 @@ export async function POST(request: NextRequest) {
   const encoder = new TextEncoder();
   const disconnected = new AbortController();
   const signal = AbortSignal.any([request.signal, disconnected.signal]);
+  const maxOutputTokens = getMaxLamOutputTokens(platformPremium);
   const stream = new ReadableStream({
     async start(controller) {
       const send = (event: object) => { if (!disconnected.signal.aborted) controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)); };
-      const configuredModel = process.env.GROQ_MODEL?.trim();
-      if (!input.liveTutor && !custom) send({ type: "start", provider: "groq", model: configuredModel && configuredModel !== "llama-3.3-70b-versatile" ? configuredModel : "openai/gpt-oss-20b" });
       let full = "";
       const citationFilter = citationStream(resourceSources.map(s => s.citation.id));
       const onDelta = (delta: string) => { const value = citationFilter.push(delta); full += value; if (value) send({ type: "text-delta", value }); };
       let resolvedProvider = "groq";
-      let resolvedModel = configuredModel && configuredModel !== "llama-3.3-70b-versatile" ? configuredModel : "openai/gpt-oss-20b";
+      let resolvedModel = process.env.GROQ_MODEL?.trim() || "openai/gpt-oss-20b";
       try {
-        const messages = [{ role: "system" as const, content: system }, ...input.messages, { role: "user" as const, content: input.message }];
-        if (input.liveTutor) {
-          await streamLiveTutorText({
-            provider: custom?.provider ?? (platformPremium ? input.liveTutor.provider : "groq"),
-            credential: custom ? { apiKey: custom.apiKey, model: custom.model } : undefined,
-            model: custom ? custom.model : input.liveTutor.model,
-            messages,
-            temperature: input.liveTutor.personality === "exam" ? 0.2 : 0.35,
-            maxTokens: 4_000,
-            signal,
-            preferLargeContext: Boolean(context.visibleText && context.visibleText.length > 6_000),
-            onProviderResolved: (provider, model) => { resolvedProvider = provider; resolvedModel = model; send({ type: "start", provider, model }); },
-            onDelta,
-          });
-        } else if (custom) {
-          await streamLiveTutorText({
-            provider: custom.provider,
-            credential: { apiKey: custom.apiKey, model: custom.model },
-            messages,
-            temperature: 0.3,
-            maxTokens: 4_000,
-            signal,
-            onProviderResolved: (provider, model) => send({ type: "start", provider, model }),
-            onDelta,
-          });
-        } else {
-          await streamGroqText({ messages, temperature: 0.3, maxTokens: 4_000, signal }, onDelta);
-        }
+        const pluginLine = detectedPluginId ? `Requested LAM plugin directive: @${detectedPluginId}. Structure the answer cleanly for that study workflow.` : "";
+        const sanitizedSystem = stripStudentPiiForProvider(
+          pluginLine ? `${system}\n\n${pluginLine}` : system,
+          access.user.email,
+        );
+        const sanitizedHistory = input.messages.map((m) => ({
+          role: m.role,
+          content: stripStudentPiiForProvider(m.content, access.user.email),
+        }));
+        const sanitizedMessage = stripStudentPiiForProvider(input.message, access.user.email);
+        const messages = [{ role: "system" as const, content: sanitizedSystem }, ...sanitizedHistory, { role: "user" as const, content: sanitizedMessage }];
+
+        const routeResult = await streamLamSmartRoutedText({
+          requestedProvider: input.liveTutor?.provider ?? "auto",
+          requestedModel: input.liveTutor?.model,
+          routingMode: input.routingMode ?? "auto",
+          assistantMode: input.assistantMode,
+          prompt: sanitizedMessage,
+          hasLargeContext: Boolean(context.visibleText && context.visibleText.length > 6_000),
+          platformPremium,
+          credential: custom ? { provider: custom.provider, apiKey: custom.apiKey, model: custom.model } : null,
+          messages,
+          temperature: input.liveTutor?.personality === "exam" ? 0.2 : 0.35,
+          maxTokens: maxOutputTokens,
+          signal,
+          onProviderResolved: ({ provider, model, effectiveMode, fallbackUsed }) => {
+            resolvedProvider = provider;
+            resolvedModel = model;
+            send({ type: "start", provider, model, routingMode: effectiveMode, fallbackUsed });
+          },
+          onDelta,
+        });
+        resolvedProvider = routeResult.provider;
+        resolvedModel = routeResult.model;
+
         const tail = citationFilter.finish(); full += tail; if (tail) send({ type: "text-delta", value: tail });
         const grounded = citationFooter(full, resourceSources);
         if (grounded.text.startsWith(full) && grounded.text.length > full.length) send({ type: "text-delta", value: grounded.text.slice(full.length) });
@@ -222,11 +278,22 @@ export async function POST(request: NextRequest) {
         }
         send({ type: "finish" });
       } catch (error) {
-        const message = error instanceof AIProviderError ? error.message : input.liveTutor ? "LAM could not reach the selected tutoring model. Try Auto or retry shortly." : "LAM could not reach Groq. Local Scholar commands still work.";
-        send({ type: "error", message });
-      } finally { if (!disconnected.signal.aborted) controller.close(); }
+        const message = error instanceof AIProviderError ? error.message : "LAM AI could not reach an eligible provider right now. Check your connection and tap Retry.";
+        const retryable = !(error instanceof AIProviderError && [400, 401, 403, 422].includes(error.status));
+        send({ type: "error", message, retryable });
+      } finally {
+        releaseStreamSlot();
+        if (!disconnected.signal.aborted) controller.close();
+      }
     },
-    cancel() { disconnected.abort(); },
+    cancel() {
+      releaseStreamSlot();
+      disconnected.abort();
+    },
   });
+  streamReturned = true;
   return new Response(stream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache, no-transform", Connection: "keep-alive" } });
+  } finally {
+    if (!streamReturned) releaseStreamSlot();
+  }
 }

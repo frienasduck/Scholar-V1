@@ -68,6 +68,7 @@ model User {
   examReadyGenerations  ExamReadyGeneration[]
   aiVideos              AIVideo[]
   studyMusicLibrary     StudyMusicLibrary?
+  workspaceDocuments    UserWorkspaceDocument[]
 }
 
 // Short-lived, owner-scoped transfer buffer; completed bytes move into CustomEbook.
@@ -1037,4 +1038,21 @@ model GroupStudyEvent {
   room          GroupStudyRoom @relation(fields: [roomId], references: [id], onDelete: Cascade)
 
   @@index([roomId, createdAt])
+}
+
+model UserWorkspaceDocument {
+  id                String   @id @default(cuid())
+  userId            String
+  user              User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  scholarClass      Int
+  collection        String
+  documentId        String
+  payloadJson       String
+  deleted           Boolean  @default(false)
+  revision          Int      @default(1)
+  clientUpdatedAtMs BigInt
+  updatedAt         DateTime @updatedAt
+
+  @@unique([userId, scholarClass, collection, documentId])
+  @@index([userId, scholarClass, clientUpdatedAtMs])
 }

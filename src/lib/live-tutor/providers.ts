@@ -2,6 +2,14 @@ import "server-only";
 
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 import { AIProviderError } from "@/lib/ai/errors";
+import {
+  classifyLamRoutingMode,
+  getProviderRegistry,
+  providerHealthTracker,
+  resolveSmartRouterCandidates,
+  type LamRegistryProviderId,
+  type LamRoutingMode,
+} from "@/lib/ai/provider-registry";
 import { consumeSSEChunk } from "@/lib/ai/sse";
 import { retryAfterSeconds } from "@/lib/ai/retry-after";
 import { getScholarGroqConfig, streamScholarGroqText, type ScholarGroqMessage } from "@/lib/ai/scholar-groq";
@@ -130,34 +138,55 @@ async function streamGemini(request: LiveTutorProviderRequest) {
   }
 }
 
-async function streamNvidiaModel(request: LiveTutorProviderRequest, apiKey: string, endpoint: string, model: string) {
+async function streamOpenAICompatibleModel<P extends LamRegistryProviderId = LamRegistryProviderId>(
+  request: {
+    messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+    signal: AbortSignal;
+    temperature?: number;
+    maxTokens?: number;
+    nvidiaThinking?: boolean;
+    onDelta: (value: string) => void;
+    onProviderResolved?: (provider: P, model: string) => void;
+  },
+  providerId: P,
+  providerDisplay: string,
+  apiKey: string,
+  endpoint: string,
+  model: string,
+) {
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  const codePrefix = providerId.toUpperCase();
   try {
     const response = await fetch(endpoint, {
       method: "POST",
-      headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+      headers: {
+        ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+        "Content-Type": "application/json",
+      },
       body: JSON.stringify({
         model,
         messages: request.messages,
         temperature: request.temperature ?? 0.35,
         max_tokens: request.maxTokens ?? 4_000,
         stream: true,
-        ...(request.nvidiaThinking!==undefined&&model.startsWith("nvidia/nemotron-3-")?{chat_template_kwargs:{enable_thinking:request.nvidiaThinking}}:{}),
+        ...(providerId === "nvidia" && request.nvidiaThinking !== undefined && model.startsWith("nvidia/nemotron-3-")
+          ? { chat_template_kwargs: { enable_thinking: request.nvidiaThinking } }
+          : {}),
       }),
       signal: request.signal,
     });
     if (!response.ok || !response.body) {
-      if (response.status === 401 || response.status === 403) throw new AIProviderError("NVIDIA text tutoring is temporarily unavailable. Try Auto or contact support.", 503, "NVIDIA_AUTH_FAILED");
-      if (response.status === 404 || response.status === 410) throw new AIProviderError("The selected NVIDIA model is unavailable. Try Auto or another provider.", 503, "NVIDIA_MODEL_UNAVAILABLE");
-      if (response.status === 429) throw new AIProviderError("NVIDIA is rate-limited. Wait before explicitly retrying.", 429, "NVIDIA_RATE_LIMITED",retryAfterSeconds({headers:response.headers}));
-      if (response.status === 503) throw new AIProviderError("NVIDIA is temporarily overloaded. Try Auto or retry shortly.", 503, "NVIDIA_OVERLOADED");
-      if (response.status === 400 || response.status === 413 || response.status === 422) throw new AIProviderError("NVIDIA could not process this input. Shorten the conversation and retry.", 422, "NVIDIA_INVALID_REQUEST");
-      throw new AIProviderError("NVIDIA could not start this response.", 502, "NVIDIA_REQUEST_FAILED");
+      if (response.status === 401 || response.status === 403) throw new AIProviderError(`${providerDisplay} text tutoring is temporarily unavailable. Try Auto or contact support.`, 503, `${codePrefix}_AUTH_FAILED`);
+      if (response.status === 404 || response.status === 410) throw new AIProviderError(`The selected ${providerDisplay} model is unavailable. Try Auto or another provider.`, 503, `${codePrefix}_MODEL_UNAVAILABLE`);
+      if (response.status === 429) throw new AIProviderError(`${providerDisplay} is rate-limited. Wait before explicitly retrying.`, 429, `${codePrefix}_RATE_LIMITED`, retryAfterSeconds({ headers: response.headers }));
+      if (response.status === 503) throw new AIProviderError(`${providerDisplay} is temporarily overloaded. Try Auto or retry shortly.`, 503, `${codePrefix}_OVERLOADED`);
+      if (response.status === 400 || response.status === 413 || response.status === 422) throw new AIProviderError(`${providerDisplay} could not process this input. Shorten the conversation and retry.`, 422, `${codePrefix}_INVALID_REQUEST`);
+      throw new AIProviderError(`${providerDisplay} could not start this response.`, 502, `${codePrefix}_REQUEST_FAILED`);
     }
     const contentType = response.headers.get("content-type")?.toLowerCase() ?? "";
-    if (!contentType.includes("text/event-stream")) throw new AIProviderError("NVIDIA returned an unsupported stream format.", 502, "NVIDIA_MALFORMED_STREAM");
+    if (!contentType.includes("text/event-stream")) throw new AIProviderError(`${providerDisplay} returned an unsupported stream format.`, 502, `${codePrefix}_MALFORMED_STREAM`);
 
-    request.onProviderResolved?.("nvidia", model);
+    request.onProviderResolved?.(providerId, model);
     reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
@@ -175,23 +204,23 @@ async function streamNvidiaModel(request: LiveTutorProviderRequest, apiKey: stri
         if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid event");
         parsed = value as typeof parsed;
       } catch {
-        throw new AIProviderError("NVIDIA returned malformed streaming data. Try Auto or retry.", 502, "NVIDIA_MALFORMED_STREAM");
+        throw new AIProviderError(`${providerDisplay} returned malformed streaming data. Try Auto or retry.`, 502, `${codePrefix}_MALFORMED_STREAM`);
       }
       if (parsed.error) {
-        if(String(parsed.error.code)==="429")throw new AIProviderError("NVIDIA is rate-limited. Wait before explicitly retrying.",429,"NVIDIA_RATE_LIMITED");
+        if (String(parsed.error.code) === "429") throw new AIProviderError(`${providerDisplay} is rate-limited. Wait before explicitly retrying.`, 429, `${codePrefix}_RATE_LIMITED`);
         const overloaded = parsed.error.code === 503 || /overload|unavailable/i.test(parsed.error.message ?? "");
         throw new AIProviderError(
-          overloaded ? "NVIDIA is temporarily overloaded. Try Auto or retry shortly." : "NVIDIA could not finish this response.",
+          overloaded ? `${providerDisplay} is temporarily overloaded. Try Auto or retry shortly.` : `${providerDisplay} could not finish this response.`,
           overloaded ? 503 : 502,
-          overloaded ? "NVIDIA_OVERLOADED" : "NVIDIA_STREAM_ERROR",
+          overloaded ? `${codePrefix}_OVERLOADED` : `${codePrefix}_STREAM_ERROR`,
         );
       }
       const choice = parsed.choices?.[0];
       const value = choice?.delta?.content;
       if (value) { received = true; request.onDelta(value); }
       if (choice?.finish_reason === "stop") completed = true;
-      else if (choice?.finish_reason === "length") throw new AIProviderError("The NVIDIA answer exceeded its output limit. Ask for a shorter response.", 422, "AI_OUTPUT_TRUNCATED");
-      else if (choice?.finish_reason) throw new AIProviderError("NVIDIA stopped before completing the answer. Please retry.", 502, "AI_STREAM_INCOMPLETE");
+      else if (choice?.finish_reason === "length") throw new AIProviderError(`The ${providerDisplay} answer exceeded its output limit. Ask for a shorter response.`, 422, "AI_OUTPUT_TRUNCATED");
+      else if (choice?.finish_reason) throw new AIProviderError(`${providerDisplay} stopped before completing the answer. Please retry.`, 502, "AI_STREAM_INCOMPLETE");
     };
 
     while (true) {
@@ -201,12 +230,12 @@ async function streamNvidiaModel(request: LiveTutorProviderRequest, apiKey: stri
       for (const event of parsed.events) consumeEvent(event);
       if (chunk.done) break;
     }
-    if (!received) throw new AIProviderError("NVIDIA returned no answer. Please retry.", 502, "NVIDIA_EMPTY_RESPONSE");
-    if (!completed) throw new AIProviderError("Connection to NVIDIA closed before the answer finished. Please retry.", 502, "AI_STREAM_INCOMPLETE");
+    if (!received) throw new AIProviderError(`${providerDisplay} returned no answer. Please retry.`, 502, `${codePrefix}_EMPTY_RESPONSE`);
+    if (!completed) throw new AIProviderError(`Connection to ${providerDisplay} closed before the answer finished. Please retry.`, 502, "AI_STREAM_INCOMPLETE");
   } catch (error) {
     if (error instanceof AIProviderError) throw error;
-    if (request.signal.aborted || (error instanceof Error && error.name === "AbortError")) throw new AIProviderError("The NVIDIA request was cancelled or timed out.", 504, "AI_TIMEOUT");
-    throw new AIProviderError("NVIDIA could not finish this response.", 502, "NVIDIA_REQUEST_FAILED");
+    if (request.signal.aborted || (error instanceof Error && error.name === "AbortError")) throw new AIProviderError(`The ${providerDisplay} request was cancelled or timed out.`, 504, "AI_TIMEOUT");
+    throw new AIProviderError(`${providerDisplay} could not finish this response.`, 502, `${codePrefix}_REQUEST_FAILED`);
   } finally {
     await reader?.cancel().catch(() => undefined);
     reader?.releaseLock();
@@ -221,8 +250,203 @@ async function streamNvidia(request: LiveTutorProviderRequest): Promise<string> 
     ? configuredEndpoint
     : `${configuredEndpoint.replace(/\/$/, "")}/chat/completions`;
   const configuredModel = request.credential?.model ?? request.model ?? process.env.NVIDIA_TEXT_MODEL?.trim() ?? "nvidia/nemotron-3-ultra-550b-a55b";
-  await streamNvidiaModel(request, apiKey, endpoint, configuredModel);
+  await streamOpenAICompatibleModel(request, "nvidia", "NVIDIA", apiKey, endpoint, configuredModel);
   return configuredModel;
+}
+
+export interface SmartLamRouteRequest {
+  requestedProvider?: string;
+  requestedModel?: string;
+  routingMode?: LamRoutingMode;
+  assistantMode: string;
+  prompt: string;
+  hasLargeContext?: boolean;
+  platformPremium: boolean;
+  credential?: { provider: string; apiKey: string; model: string } | null;
+  messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  signal: AbortSignal;
+  temperature?: number;
+  maxTokens?: number;
+  deadlineMs?: number;
+  onDelta: (value: string) => void;
+  onProviderResolved?: (info: {
+    provider: LamRegistryProviderId;
+    model: string;
+    effectiveMode: Exclude<LamRoutingMode, "auto">;
+    fallbackUsed: boolean;
+  }) => void;
+}
+
+export async function streamLamSmartRoutedText(
+  request: SmartLamRouteRequest,
+): Promise<{ provider: LamRegistryProviderId; model: string; effectiveMode: Exclude<LamRoutingMode, "auto">; fallbackUsed: boolean }> {
+  const deadline = AbortSignal.timeout(Math.min(120_000, Math.max(1_000, request.deadlineMs ?? LIVE_TUTOR_DEADLINE_MS)));
+  const signal = AbortSignal.any([request.signal, deadline]);
+  const effectiveMode = classifyLamRoutingMode({
+    requestedMode: request.routingMode,
+    prompt: request.prompt,
+    assistantMode: request.assistantMode,
+    hasLargeContext: request.hasLargeContext,
+  });
+
+  const explicitProvider = request.requestedProvider && request.requestedProvider !== "auto"
+    ? request.requestedProvider
+    : undefined;
+
+  const candidates = request.credential && (!explicitProvider || explicitProvider === request.credential.provider)
+    ? [{ provider: request.credential.provider as LamRegistryProviderId, model: request.credential.model }]
+    : resolveSmartRouterCandidates({
+        effectiveMode,
+        platformPremium: request.platformPremium,
+        requestedProvider: explicitProvider,
+        requestedModel: request.requestedModel,
+      });
+
+  if (!candidates.length) {
+    throw new AIProviderError(
+      explicitProvider
+        ? `${explicitProvider.toUpperCase()} is not enabled or available for your current Scholar plan.`
+        : "No eligible LAM AI provider is available right now. Please retry shortly.",
+      503,
+      "LIVE_TUTOR_PROVIDER_UNAVAILABLE",
+    );
+  }
+
+  let lastError: unknown;
+  const allowFallback = !explicitProvider && !request.credential;
+  const registry = new Map(getProviderRegistry().map((r) => [r.id, r]));
+
+  for (const [idx, candidate] of candidates.entries()) {
+    let emitted = false;
+    const onDelta = (value: string) => {
+      emitted = true;
+      request.onDelta(value);
+    };
+    const fallbackUsed = idx > 0;
+    try {
+      signal.throwIfAborted();
+      let resolvedModel = candidate.model;
+      if (candidate.provider === "groq") {
+        resolvedModel = await streamScholarGroqText(
+          {
+            messages: request.messages as ScholarGroqMessage[],
+            credential: request.credential ? { apiKey: request.credential.apiKey, model: request.credential.model } : undefined,
+            model: candidate.model,
+            temperature: request.temperature,
+            maxTokens: request.maxTokens,
+            signal,
+            singleAttempt: true,
+          },
+          onDelta,
+          (actualModel) =>
+            request.onProviderResolved?.({
+              provider: "groq",
+              model: actualModel,
+              effectiveMode,
+              fallbackUsed,
+            }),
+        );
+      } else if (candidate.provider === "gemini") {
+        resolvedModel = await streamGemini({
+          provider: "gemini",
+          credential: request.credential ? { apiKey: request.credential.apiKey, model: request.credential.model } : undefined,
+          model: candidate.model,
+          messages: request.messages,
+          signal,
+          temperature: request.temperature,
+          maxTokens: request.maxTokens,
+          onDelta,
+          onProviderResolved: (_p, m) =>
+            request.onProviderResolved?.({
+              provider: "gemini",
+              model: m,
+              effectiveMode,
+              fallbackUsed,
+            }),
+        });
+      } else if (candidate.provider === "nvidia") {
+        resolvedModel = await streamNvidia({
+          provider: "nvidia",
+          credential: request.credential ? { apiKey: request.credential.apiKey, model: request.credential.model } : undefined,
+          model: candidate.model,
+          messages: request.messages,
+          signal,
+          temperature: request.temperature,
+          maxTokens: request.maxTokens,
+          onDelta,
+          onProviderResolved: (_p, m) =>
+            request.onProviderResolved?.({
+              provider: "nvidia",
+              model: m,
+              effectiveMode,
+              fallbackUsed,
+            }),
+        });
+      } else {
+        const rec = registry.get(candidate.provider);
+        const endpoint = candidate.endpoint ?? rec?.endpoint;
+        if (!endpoint) {
+          throw new AIProviderError(`${candidate.provider} endpoint is not configured.`, 503, "LIVE_TUTOR_PROVIDER_UNAVAILABLE");
+        }
+        const apiKey =
+          candidate.provider === "cloudflare"
+            ? (process.env.CLOUDFLARE_API_TOKEN?.trim() ?? "")
+            : candidate.provider === "openrouter"
+              ? (process.env.OPENROUTER_API_KEY?.trim() ?? "")
+              : (process.env.LAM_LOCAL_API_KEY?.trim() ?? "");
+        await streamOpenAICompatibleModel(
+          {
+            messages: request.messages,
+            signal,
+            temperature: request.temperature,
+            maxTokens: request.maxTokens,
+            onDelta,
+            onProviderResolved: (_p, m) =>
+              request.onProviderResolved?.({
+                provider: candidate.provider,
+                model: m,
+                effectiveMode,
+                fallbackUsed,
+              }),
+          },
+          candidate.provider,
+          rec?.label ?? candidate.provider,
+          apiKey,
+          endpoint,
+          candidate.model,
+        );
+      }
+
+      providerHealthTracker.recordSuccess(candidate.provider);
+      return { provider: candidate.provider, model: resolvedModel, effectiveMode, fallbackUsed };
+    } catch (error) {
+      lastError = error;
+      if (signal.aborted) {
+        throw new AIProviderError("The LAM AI request was cancelled or timed out.", 504, "AI_TIMEOUT");
+      }
+      if (emitted) {
+        throw error instanceof AIProviderError
+          ? error
+          : new AIProviderError("The response stream was interrupted before completion. Tap Retry to try again.", 502, "AI_STREAM_INCOMPLETE");
+      }
+      const errStatus = statusOf(error);
+      const retrySec = error instanceof AIProviderError ? error.retryAfterSeconds : undefined;
+      const errCode = error instanceof AIProviderError ? error.code : "PROVIDER_FAILURE";
+      if (canAutoFallback(error)) {
+        providerHealthTracker.recordFailure(candidate.provider, {
+          status: errStatus,
+          retryAfterSec: retrySec,
+          code: errCode,
+        });
+      }
+      if (!allowFallback || !canAutoFallback(error)) {
+        throw error;
+      }
+    }
+  }
+
+  if (lastError instanceof Error) throw lastError;
+  throw new AIProviderError("All configured LAM AI providers are temporarily unavailable. Please retry in a moment.", 503, "LIVE_TUTOR_PROVIDER_UNAVAILABLE");
 }
 
 export async function streamLiveTutorText(request: LiveTutorProviderRequest): Promise<{ provider: Exclude<LiveTutorProvider, "auto">; model: string }> {
