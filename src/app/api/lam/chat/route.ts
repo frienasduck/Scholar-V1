@@ -61,7 +61,7 @@ const schema = z.object({
     mode: z.enum(LIVE_TUTOR_MODES),
   }).strict().optional(),
 }).strict().superRefine((value, ctx) => {
-  if (value.profileId !== value.pageContext.profileId || Number(value.profileId.slice(-2)) !== value.pageContext.scholarClass) {
+  if (value.profileId !== value.pageContext.profileId || value.profileId !== `class-${value.pageContext.scholarClass}`) {
     ctx.addIssue({ code: "custom", message: "Profile context mismatch" });
   }
 });
