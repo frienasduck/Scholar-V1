@@ -2,6 +2,12 @@ import "server-only";
 
 import { z } from "zod";
 import { AIProviderError } from "@/lib/ai/errors";
+import {
+  repairRawJsonLatexEscapes,
+  sanitizeMathString,
+  sanitizeStructuredMath,
+  structuredContainsCorruptedMath,
+} from "@/lib/ai/math-sanitize";
 import { generateNvidiaImage } from "@/lib/ai/nvidia-image";
 import { buildSystemPrompt } from "@/lib/ai/personas";
 import {
@@ -322,7 +328,9 @@ async function runValidatedJSON<T>(params: {
           signal: params.signal,
           onDelta: (d) => { txt += d; },
         });
-        rawValue = JSON.parse(txt.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim());
+        rawValue = JSON.parse(
+          repairRawJsonLatexEscapes(txt.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim()),
+        );
       } else {
         rawValue = await generateScholarGroqJSON({
           messages: attemptMessages,
@@ -333,10 +341,15 @@ async function runValidatedJSON<T>(params: {
         });
       }
 
-      const parsed = params.schema.safeParse(rawValue);
-      if (parsed.success) return parsed.data;
+      const sanitizedValue = sanitizeStructuredMath(rawValue);
+      const parsed = params.schema.safeParse(sanitizedValue);
+      if (parsed.success && !structuredContainsCorruptedMath(parsed.data)) {
+        return parsed.data;
+      }
 
-      repair = `Return a valid JSON object matching every field constraint. Validation issues: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 1200)}`;
+      repair = parsed.success
+        ? "Escape all LaTeX commands in JSON with double backslashes (e.g. \\\\times, \\\\frac{a}{b}, \\\\mathrm{m^2}, \\\\circ). Avoid raw 'mathrm', 'imes10', or '^{circ}'."
+        : `Return a valid JSON object matching every field constraint and valid double-escaped LaTeX. Validation issues: ${parsed.error.issues.map((i) => `${i.path.join(".")}: ${i.message}`).join("; ").slice(0, 1200)}`;
       throw new AIProviderError("Structured plugin response failed validation. Retrying repair.", 502, "AI_SCHEMA_MISMATCH");
     } catch (err) {
       if (
@@ -448,8 +461,11 @@ function parseAspectRatioFromPrompt(prompt: string): "1:1" | "3:4" | "4:3" | "9:
 }
 
 function buildUserContextBlock(input: PluginExecuteInput, retrievedGrounding: string): string {
+  const hasExplicitChapter = Boolean(input.subjectTitle || input.chapterTitle);
   const parts = [
-    `CBSE Class ${input.scholarClass}${input.jeeMode ? " (JEE Advanced Track)" : ""}`,
+    hasExplicitChapter
+      ? `Target Class Level: CBSE Class ${input.scholarClass}${input.jeeMode ? " (JEE Advanced Track)" : ""}`
+      : `Student Reading Level: Class ${input.scholarClass} (general knowledge / cross-topic mode — adapt clarity to Class ${input.scholarClass}, do NOT substitute an unrelated CBSE syllabus chapter)`,
     input.subjectTitle ? `Active Subject: ${input.subjectTitle}` : "",
     input.chapterTitle ? `Active Chapter: ${input.chapterTitle}` : "",
     retrievedGrounding ? `\nIndexed Scholar Source Grounding:\n${retrievedGrounding}` : "",
@@ -457,7 +473,8 @@ function buildUserContextBlock(input: PluginExecuteInput, retrievedGrounding: st
     input.isFollowUp && input.conversationContext
       ? `\nMULTI-TURN REFINEMENT CONTEXT (preserve prior structure & modify according to the student's follow-up):\n${input.conversationContext.slice(0, 2_200)}`
       : "",
-    `\nStudent Request: ${input.prompt || `Run ${input.pluginId} for ${input.chapterTitle || input.subjectTitle || `Class ${input.scholarClass} syllabus`}`}`,
+    `CRITICAL CONTEXT RULE: Fulfill the exact topic requested below. If the student's topic (e.g. dinosaurs, space, history) is unrelated to any attached text or CBSE textbook, ignore unrelated textbook references and respond 100% accurately on the requested topic in English unless the student wrote in another language.`,
+    `\nStudent Request: ${input.prompt || `Run ${input.pluginId} for ${input.chapterTitle || input.subjectTitle || `Class ${input.scholarClass} study`}`}`,
   ].filter(Boolean);
   return parts.join("\n");
 }
@@ -488,8 +505,9 @@ export async function executePluginServer(params: {
   const pId = plugin.id;
   const outputType = resolvePluginOutputType(pId);
   const plusReq = pluginPlusRequirement(pId);
-  const subject = input.subjectTitle || (input.scholarClass === 11 ? "Physics" : "Science");
-  const chapter = input.chapterTitle || "Active CBSE Topic";
+  const subject = input.subjectTitle?.trim() || "";
+  const chapter = input.chapterTitle?.trim() || "";
+  const topicDisplay = chapter || subject || (input.prompt?.trim().slice(0, 60) || "Study Topic");
   const today = new Date().toISOString().split("T")[0];
 
   emit({
@@ -498,14 +516,14 @@ export async function executePluginServer(params: {
     progressStage: `Preparing ${plugin.name}...`,
   });
 
-  // Ground in Scholar Resources index when signed in and topic/prompt supplied
+  // Ground in Scholar Resources index ONLY when an explicit subject, chapter, or PDF was specified
   let retrievedGrounding = "";
-  if (userId && process.env.DB_DATABASE_URL?.trim() && (input.prompt || input.chapterTitle)) {
+  if (userId && process.env.DB_DATABASE_URL?.trim() && (subject || chapter || input.pdfDocId)) {
     const sources = await retrieve(
       userId,
       {
-        ...chapterContext(input.scholarClass, input.subjectTitle, input.chapterTitle),
-        q: (input.prompt || chapter).slice(0, 800),
+        ...chapterContext(input.scholarClass, subject || undefined, chapter || undefined),
+        q: (input.prompt || chapter || subject).slice(0, 800),
       },
       undefined,
     ).catch(() => []);
@@ -531,7 +549,7 @@ export async function executePluginServer(params: {
   // 1. AISIG (Plus) — Two-Step Prompt Enhancement + NVIDIA FLUX Image Generation
   // ==========================================================================
   if (pId === "aisig") {
-    const conceptPrompt = input.prompt.trim() || `${subject}: ${chapter}`;
+    const conceptPrompt = input.prompt.trim() || `${subject || "Study"}: ${topicDisplay}`;
     const aspectRatio = parseAspectRatioFromPrompt(conceptPrompt);
 
     emit({
@@ -726,7 +744,7 @@ export async function executePluginServer(params: {
         },
         {
           role: "user",
-          content: `Create 5 multiple-choice questions for Class ${input.scholarClass} CBSE.\n${sharedContext}\n\nFormatting rule: Wrap exponents/equations in $...$ (never leave bare ^{2}). Ensure "correctAnswer" copies one string from "options" verbatim.\n\nReturn JSON matching: { "questions": [{ "question": string, "options": [string, string, string, string], "correctAnswer": string (must match one option verbatim), "explanation": string }] }`,
+          content: `Create 5 multiple-choice questions strictly matching the Student Request below (calibrate clarity to Class ${input.scholarClass}).\n${sharedContext}\n\nFormatting rule: Wrap exponents/equations in $...$ (never leave bare ^{2}). Double-escape LaTeX inside JSON strings (e.g. "\\\\times", "\\\\frac{a}{b}", "\\\\mathrm{m^2}", "\\\\circ"). Ensure "correctAnswer" copies one string from "options" verbatim.\n\nReturn JSON matching: { "questions": [{ "question": string, "options": [string, string, string, string], "correctAnswer": string (must match one option verbatim), "explanation": string }] }`,
         },
       ],
       schema: lamQuizOutputSchema,
@@ -782,7 +800,7 @@ export async function executePluginServer(params: {
           { role: "system", content: sys },
           {
             role: "user",
-            content: `Create 5 NCERT Exemplar MCQs for Class ${input.scholarClass} CBSE.\n${sharedContext}\nReturn JSON: { "questions": [{ "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }] }`,
+            content: `Create 5 CBSE-pattern Exam Practice MCQs grounded in the Student Request below (double-escape LaTeX backslashes in JSON strings, e.g. "\\\\times", "\\\\frac{a}{b}", "\\\\mathrm{m^2}").\n${sharedContext}\nReturn JSON: { "questions": [{ "question": string, "options": [string, string, string, string], "correctAnswer": string, "explanation": string }] }`,
           },
         ],
         schema: lamQuizOutputSchema,
@@ -803,7 +821,7 @@ export async function executePluginServer(params: {
         quiz,
       };
       const result = {
-        content: `Generated **${quiz.length} NCERT Exemplar MCQs**:`,
+        content: `Generated **${quiz.length} CBSE-Pattern Practice MCQs** (AI-generated exam practice):`,
         execution,
       };
       emit({ type: "result", ...result });
@@ -815,7 +833,7 @@ export async function executePluginServer(params: {
         { role: "system", content: sys },
         {
           role: "user",
-          content: `Generate 5 NCERT-aligned practice questions across CBSE patterns (e.g. Assertion-Reason 1M, Short Answer 2M, Analytical 3M, Case/Long Answer 5M) with complete model solutions.\n${sharedContext}\n\nReturn JSON: { "title": string, "items": [{ "type": string, "marks": number, "question": string, "options"?: [string, string, string, string], "answer"?: string, "solution": string }] }`,
+          content: `Generate 5 CBSE-pattern exam practice questions across standard formats (1M MCQ/Assertion-Reason, 2M Short Answer, 3M Analytical, 5M Case/Long Answer) with complete model solutions. Wrap all math in $...$ and double-escape LaTeX backslashes inside JSON strings.\n${sharedContext}\n\nReturn JSON: { "title": string, "items": [{ "type": string, "marks": number, "question": string, "options"?: [string, string, string, string], "answer"?: string, "solution": string }] }`,
         },
       ],
       schema: ncertSetOutputSchema,
@@ -826,8 +844,8 @@ export async function executePluginServer(params: {
 
     const ncertData: LamPluginNcertSetData = {
       title: data.title,
-      subject,
-      chapter,
+      ...(subject ? { subject } : {}),
+      ...(chapter ? { chapter } : {}),
       items: data.items,
     };
     const execution: LamPluginExecution = {
@@ -837,7 +855,7 @@ export async function executePluginServer(params: {
       ncertData,
     };
     const result = {
-      content: `Generated **${ncertData.items.length} NCERT CBSE Practice Questions**. Toggle model solutions per question or export as a printable worksheet:`,
+      content: `Generated **${ncertData.items.length} CBSE-Pattern Practice Questions** (AI-generated). Inspect each question or reveal solutions directly below:`,
       execution,
     };
     emit({ type: "result", ...result });
@@ -944,9 +962,9 @@ export async function executePluginServer(params: {
       slides,
       slideshowData: {
         title: data.title,
-        subtitle: data.subtitle ?? `Class ${input.scholarClass} · ${subject}`,
-        subject,
-        chapter,
+        subtitle: data.subtitle ?? `Class ${input.scholarClass}${subject ? ` · ${subject}` : ""}`,
+        subject: subject || topicDisplay,
+        chapter: chapter || topicDisplay,
         slides,
       },
     };
@@ -1299,7 +1317,7 @@ export async function executePluginServer(params: {
 
       const studiedText = studied.length
         ? studied.map((c) => `- ${c.name}: ${c.progress}% recorded chapter progress`).join("\n")
-        : `No chapter progress recorded yet. Topic focus requested directly: ${input.prompt || chapter}`;
+        : `No chapter progress recorded yet. Topic focus requested directly: ${input.prompt || topicDisplay}`;
 
       const raw = await runValidatedJSON({
         messages: [
@@ -1575,9 +1593,9 @@ export async function executePluginServer(params: {
 ## 3 Worked Examples
 ## 5 Practice Questions with Answers
 ## Common Mistakes & Memory Hook`
-          : `Create a publication-grade study document for Class ${input.scholarClass} CBSE with clear "## " section headings, bold key terms, valid LaTeX ($...$ and $$...$$), worked examples, and a quick revision summary.`;
+          : `Create a well-structured educational study document strictly fulfilling the Student Request below (calibrated clearly for a Class ${input.scholarClass} reader) with clean "## " section headings, readable tables/lists where helpful, valid LaTeX ($...$ and $$...$$) if mathematical, key takeaways, and a short revision summary.`;
 
-    const fullMarkdown = await runTextOrStream({
+    const fullMarkdown = sanitizeMathString(await runTextOrStream({
       messages: [
         { role: "system", content: sys },
         { role: "user", content: `${instructionsByTool}\n\n${sharedContext}` },
@@ -1586,11 +1604,11 @@ export async function executePluginServer(params: {
       signal,
       custom: customAI,
       onDelta: (chunk) => emit({ type: "delta", value: chunk }),
-    });
+    }));
 
     const titleLine =
       fullMarkdown.match(/^#\s+(.+)$/m)?.[1]?.trim() ||
-      (input.prompt && input.prompt.length < 75 ? input.prompt : `${chapter} — Study Document`);
+      (input.prompt && input.prompt.length < 75 ? input.prompt : `${topicDisplay} — Study Document`);
     const sections = parseMarkdownSections(fullMarkdown, titleLine);
 
     const execution: LamPluginExecution = {
@@ -1599,7 +1617,9 @@ export async function executePluginServer(params: {
       outputType: "pdf",
       pdfData: {
         title: titleLine,
-        subtitle: `Class ${input.scholarClass} CBSE · ${subject} · ${plugin.name}`,
+        subtitle: subject
+          ? `Class ${input.scholarClass} CBSE · ${subject} · ${plugin.name}`
+          : `Class ${input.scholarClass} · ${plugin.name}`,
         scholarClass: input.scholarClass,
         fullMarkdown,
         sections,

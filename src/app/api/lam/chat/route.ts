@@ -159,17 +159,24 @@ export async function POST(request: NextRequest) {
     context.visibleText = bookRange ? pages.slice(bookRange.pageStart - 1, bookRange.pageEnd).map((text, i) => `Page ${bookRange!.pageStart + i}\n${text || "No reliable extracted text; OCR is required."}`).join("\n\n").slice(0, 8000) : "Whole-book request: use only the cited retrieved excerpts. State that this is a sampled summary, not coverage of every page.";
     uploadedResourceId = ebook.resource?.id;
   }
-  const learningProfile = await db.learningProfile.findUnique({where:{userId:access.user.id},select:{status:true,preferences:true}}).catch(()=>null);
+  const retrieved = [context.ebookTitle, context.chapterTitle, context.sourcePageNumber ? `page ${context.sourcePageNumber}` : "", context.activeFileName ? `Active uploaded file: ${context.activeFileName}` : "", context.selectedText ? `Selected material:\n${context.selectedText}` : "", context.visibleText ? `Visible or extracted text:\n${context.visibleText}` : ""].filter(Boolean).join(" · ");
+  const shouldRetrieveResources = Boolean(uploadedResourceId || context.subjectTitle || context.chapterTitle);
+  const [learningProfile, memoryContext, resourceSources] = await Promise.all([
+    db.learningProfile.findUnique({ where: { userId: access.user.id }, select: { status: true, preferences: true } }).catch(() => null),
+    input.liveTutor
+      ? loadLiveTutorMemoryContext({
+          userId: access.user.id,
+          query: input.message,
+          subject: context.subjectTitle,
+          chapter: context.chapterTitle,
+        }).catch(() => ({ text: "LAM AI memory is temporarily unavailable. Continue without it.", selectedMemoryIds: [], summary: { memories: 0, relevantMemories: 0, weakTopics: [], unresolvedMistakes: 0, dueRevision: 0 } }))
+      : Promise.resolve(null),
+    shouldRetrieveResources
+      ? retrieve(access.user.id, { ...chapterContext(context.scholarClass, context.subjectTitle, context.chapterTitle), q: input.message.slice(0, 1000), ...bookRange }, uploadedResourceId ? [uploadedResourceId] : undefined).catch(() => [])
+      : Promise.resolve([]),
+  ]);
   const saved = learningProfile?.status === "COMPLETED" ? savedPreferencesSchema.safeParse(learningProfile.preferences) : null;
   const learning = saved?.success && saved.data.grade === context.scholarClass ? saved.data : null;
-  const memoryContext = input.liveTutor ? await loadLiveTutorMemoryContext({
-    userId: access.user.id,
-    query: input.message,
-    subject: context.subjectTitle,
-    chapter: context.chapterTitle,
-  }).catch(() => ({ text: "LAM AI memory is temporarily unavailable. Continue without it.", selectedMemoryIds: [], summary: { memories: 0, relevantMemories: 0, weakTopics: [], unresolvedMistakes: 0, dueRevision: 0 } })) : null;
-  const retrieved = [context.ebookTitle, context.chapterTitle, context.sourcePageNumber ? `page ${context.sourcePageNumber}` : "", context.activeFileName ? `Active uploaded file: ${context.activeFileName}` : "", context.selectedText ? `Selected material:\n${context.selectedText}` : "", context.visibleText ? `Visible or extracted text:\n${context.visibleText}` : ""].filter(Boolean).join(" · ");
-  const resourceSources = await retrieve(access.user.id, { ...chapterContext(context.scholarClass, context.subjectTitle, context.chapterTitle), q: input.message.slice(0, 1000), ...bookRange }, uploadedResourceId ? [uploadedResourceId] : undefined).catch(() => []);
   let timezone = access.user.timezone || "Asia/Kolkata";
   try { new Intl.DateTimeFormat("en-IN", { timeZone: timezone }); } catch { timezone = "Asia/Kolkata"; }
   const system = [
@@ -177,7 +184,7 @@ export async function POST(request: NextRequest) {
     resourceSources.length ? retrievalPrompt(resourceSources) : "No indexed resource text matched. Distinguish general knowledge; do not invent Scholar source citations.",
     uploadedResourceId ? "This is a private-book request. Answer only from the provided page text and cited excerpts. If unsupported or scanned, say 'I couldn't find that in this book.' Do not fill missing pages with general knowledge. Mention omitted pages when the retrieval budget does not cover the full requested range. General explanation requires an explicit follow-up and must be clearly labeled." : "",
     "You are LAM (Learning Assistant and Mentor), Scholar's calm personal learning assistant. You are an AI, not a human.",
-    `Active profile: ${context.profileName}, CBSE Class ${context.scholarClass}. Profile ID: ${input.profileId}. Never mix content or identity from another class.`,
+    `Active profile: ${context.profileName}, CBSE Class ${context.scholarClass}. Profile ID: ${input.profileId}. Never mix content or identity from another class. If no chapter is selected or if the student's question is about general educational knowledge outside CBSE textbooks (e.g. dinosaurs, space, history), answer directly and accurately about their requested topic without forcing an unrelated CBSE chapter or curriculum citation.`,
     `Current Scholar view: ${context.currentView}; route: ${context.currentRoute}; subject: ${context.subjectTitle ?? "not supplied"}; chapter: ${context.chapterTitle ?? "not supplied"}.`,
     `Mode: ${input.assistantMode}. ${modeRules[input.assistantMode]}`,
     input.liveTutor ? `LAM AI personality: ${input.liveTutor.personality}. ${PERSONALITY_BEHAVIOR[input.liveTutor.personality]}` : "",

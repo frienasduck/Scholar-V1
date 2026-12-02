@@ -3,8 +3,21 @@ import "server-only";
 import Groq from "groq-sdk";
 import type { ChatCompletionMessageParam } from "groq-sdk/resources/chat/completions";
 import { AIProviderError } from "@/lib/ai/errors";
+import { repairRawJsonLatexEscapes, sanitizeStructuredMath } from "@/lib/ai/math-sanitize";
 import { structuredResponseFormat } from "./output-schema";
 import { retryAfterSeconds } from "./retry-after";
+
+const groqClientsByKey = new Map<string, Groq>();
+
+function getGroqClient(apiKey: string, timeoutMs: number): Groq {
+  const cacheKey = `${apiKey}:${timeoutMs}`;
+  let client = groqClientsByKey.get(cacheKey);
+  if (!client) {
+    client = new Groq({ apiKey, timeout: timeoutMs, maxRetries: 0 });
+    groqClientsByKey.set(cacheKey, client);
+  }
+  return client;
+}
 
 export type ScholarGroqMessage = ChatCompletionMessageParam;
 export type ScholarGroqRequest = {
@@ -87,15 +100,23 @@ export function validateCompletion(text: string | null | undefined, finishReason
 
 export function parseJSONObject(text: string): unknown {
   const clean = text.replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
-  try { return JSON.parse(clean); }
-  catch { throw new AIProviderError("The AI returned invalid structured data. Please retry.", 502, "GROQ_INVALID_JSON"); }
+  const repaired = repairRawJsonLatexEscapes(clean);
+  try {
+    return sanitizeStructuredMath(JSON.parse(repaired));
+  } catch {
+    try {
+      return sanitizeStructuredMath(JSON.parse(clean));
+    } catch {
+      throw new AIProviderError("The AI returned invalid structured data. Please retry.", 502, "GROQ_INVALID_JSON");
+    }
+  }
 }
 
 async function complete(request: ScholarGroqRequest, json: boolean): Promise<string> {
   const config = getScholarGroqConfig(request.credential, request.model);
   const deadline = AbortSignal.timeout(50_000);
   const signal = request.signal ? AbortSignal.any([request.signal, deadline]) : deadline;
-  const client = new Groq({ apiKey: config.apiKey, timeout: 25_000, maxRetries: 0 });
+  const client = getGroqClient(config.apiKey, 25_000);
   let schemaRejected = false;
   for (const [index, model] of config.models.entries()) {
     try {
@@ -136,7 +157,7 @@ export async function streamScholarGroqText(
   const config = getScholarGroqConfig(request.credential, request.model);
   const deadline = AbortSignal.timeout(50_000);
   const signal = request.signal ? AbortSignal.any([request.signal, deadline]) : deadline;
-  const client = new Groq({ apiKey: config.apiKey, timeout: 20_000, maxRetries: 0 });
+  const client = getGroqClient(config.apiKey, 20_000);
   for (const [index, model] of config.models.entries()) {
     let text = "";
     let finish: string | null | undefined;

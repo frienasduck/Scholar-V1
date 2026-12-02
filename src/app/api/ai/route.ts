@@ -10,6 +10,7 @@ import {
   type ScholarGroqMessage,
 } from "@/lib/ai/scholar-groq";
 import { publicAIError, AIProviderError } from "@/lib/ai/errors";
+import { sanitizeMathString, sanitizeStructuredMath, structuredContainsCorruptedMath } from "@/lib/ai/math-sanitize";
 import { AIRequestBodyError, readBoundedAIJSON } from "@/lib/ai/request";
 import { buildSystemPrompt } from "@/lib/ai/personas";
 import { aiRequestSchema, quizGenerationSchema, schemaForMode, type AIMode } from "@/lib/ai/schemas";
@@ -152,11 +153,16 @@ export async function POST(request: NextRequest) {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const generation = { messages: [...withJSONInstruction(messages), ...(repair ? [{ role: "system" as const, content: repair }] : [])], temperature: Math.min(body.temperature, attempt ? 0.4 : 0.8), signal };
-          const value = custom ? parseJSONObject(await completeCustom(generation.messages, generation.temperature, signal, custom, 12_000)) : await generateScholarGroqJSON(generation);
+          const rawValue = custom ? parseJSONObject(await completeCustom(generation.messages, generation.temperature, signal, custom, 12_000)) : await generateScholarGroqJSON(generation);
+          const value = sanitizeStructuredMath(rawValue);
           const validated = schema?.safeParse(value);
           if (validated && !validated.success) {
-            repair = `Return a complete JSON object matching the requested format. Fix these validation issues: ${validated.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`).join("; ").slice(0, 1500)}`;
+            repair = `Return a complete JSON object matching the requested format with properly double-escaped LaTeX (\\\\times, \\\\frac, \\\\mathrm). Fix these validation issues: ${validated.error.issues.map(issue => `${issue.path.join(".")}: ${issue.message}`).join("; ").slice(0, 1500)}`;
             throw new AIProviderError("The AI response did not match the required structure. Please retry.", 502, "AI_SCHEMA_MISMATCH");
+          }
+          if (structuredContainsCorruptedMath(validated?.success ? validated.data : value)) {
+            repair = "Double-escape all LaTeX commands inside JSON strings (e.g. \\\\times, \\\\frac{a}{b}, \\\\mathrm{m^2}, \\\\circ). Avoid raw 'mathrm', 'imes10', or '^{circ}'.";
+            throw new AIProviderError("The AI response contained malformed mathematical notation. Retrying repair.", 502, "AI_SCHEMA_MISMATCH");
           }
           await recordUsage(reservationKey, sessionUser.id);
           if (monthlyReservationKey) await commitMonthlyUsage(sessionUser.id, monthlyReservationKey);
@@ -176,7 +182,7 @@ export async function POST(request: NextRequest) {
       signal,
       maxTokens: 4_000,
     };
-    const text = custom ? await completeCustom(messages, body.temperature, signal, custom) : await generateScholarGroqText(generation);
+    const text = sanitizeMathString(custom ? await completeCustom(messages, body.temperature, signal, custom) : await generateScholarGroqText(generation));
     await recordUsage(reservationKey, sessionUser.id);
     if (monthlyReservationKey) await commitMonthlyUsage(sessionUser.id, monthlyReservationKey);
     const grounded = citationFooter(text, resourceSources);
