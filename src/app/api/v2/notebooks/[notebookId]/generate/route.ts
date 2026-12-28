@@ -14,6 +14,7 @@ import {
 } from "@/lib/notebooks/auth";
 import { wrapUntrustedStudyMaterial } from "@/lib/notebooks/chunking";
 import {
+  generalLessonOutputSchema,
   generatedArtifactOutputSchema,
   notebookGenerateRequestSchema,
 } from "@/lib/notebooks/contracts";
@@ -102,6 +103,127 @@ export async function POST(request: NextRequest, context: Context) {
   }
 
   const input = parsed.data;
+  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(52_000)]);
+  const invokeModel = async (
+    candidate: { provider: string; model: string },
+    msgs: Array<{ role: "system" | "user" | "assistant"; content: string }>,
+    sig: AbortSignal,
+  ) => {
+    if (candidate.provider === "groq") {
+      return generateScholarGroqText({
+        messages: msgs,
+        model: candidate.model,
+        temperature: 0.3,
+        maxTokens: 4_000,
+        signal: sig,
+        singleAttempt: true,
+      });
+    }
+    let collected = "";
+    await streamLamSmartRoutedText({
+      routingMode: "think",
+      prompt: "",
+      assistantMode: "study-studio",
+      requestedProvider: candidate.provider,
+      requestedModel: candidate.model,
+      platformPremium: false,
+      messages: msgs,
+      temperature: 0.3,
+      maxTokens: 4_000,
+      signal: sig,
+      onDelta: (delta) => {
+        collected += delta;
+      },
+    });
+    return collected;
+  };
+
+  if (input.generalTopicMode) {
+    const topicText = (input.topicPrompt ?? "").trim();
+    const generalSystem = [
+      "You are Scholar's clear, rigorous educational study-guide author.",
+      "Write a structured general educational lesson for the requested topic using clean Markdown and LaTeX math (use $...$ or $$...$$ for formulas, never raw sqrt(20)).",
+      "Because no student PDFs were uploaded, explicitly mark the lesson as general knowledge NOT based on the student's uploaded sources.",
+      "Return ONLY valid JSON matching:",
+      '{"title":"...","overview":"...","generalTopicNotFromSources":true,"disclaimer":"General lesson — not based on your uploaded PDF sources.","items":[{"title":"...","content":"..."}]}',
+    ].join("\n");
+
+    try {
+      const result = await runReliableStructuredGeneration({
+        schema: generalLessonOutputSchema,
+        messages: [
+          { role: "system", content: generalSystem },
+          {
+            role: "user",
+            content: [
+              `Topic: ${topicText}`,
+              `Notebook: ${notebook.title} | Goal: ${notebook.userGoal} | Familiarity: ${notebook.familiarityLevel}`,
+              input.focusPrompt || notebook.customFocusPrompt
+                ? `Student focus: ${(input.focusPrompt || notebook.customFocusPrompt).slice(0, 1_500)}`
+                : null,
+              "Generate 4 to 7 clear, progressively structured lesson sections with concrete examples and quick recap points.",
+            ]
+              .filter(Boolean)
+              .join("\n\n"),
+          },
+        ],
+        signal,
+        invokeModel,
+      });
+
+      const payload = {
+        ...result.data,
+        generalTopicNotFromSources: true as const,
+        disclaimer: "General lesson — not based on your uploaded PDF sources.",
+      };
+
+      const artifact = await db.notebookGeneratedArtifact.create({
+        data: {
+          notebookId: notebook.id,
+          userId: session.user.id,
+          type: input.artifactType,
+          payload: payload as unknown as Prisma.InputJsonValue,
+          sourceIdsUsed: [],
+          citationsJson: [] as unknown as Prisma.InputJsonValue,
+          updatedAtMs: BigInt(Date.now()),
+        },
+      });
+
+      return NextResponse.json(
+        {
+          ok: true,
+          artifact: {
+            id: artifact.id,
+            notebookId: artifact.notebookId,
+            type: artifact.type,
+            payload: artifact.payload,
+            sourceIdsUsed: [],
+            citations: [],
+            createdAtMs: artifact.createdAt.getTime(),
+            updatedAtMs: Number(artifact.updatedAtMs),
+            revision: artifact.revision,
+          },
+          meta: {
+            strategy: "general_topic",
+            generalTopicNotFromSources: true,
+            provider: result.provider,
+            model: result.model,
+            repairAttempted: result.repairAttempted,
+            fallbackUsed: result.fallbackUsed,
+            dailyLimit: limitCheck.dailyLimit,
+            excludedSourceCount: 0,
+          },
+        },
+        { status: 201, headers: NOTEBOOK_HEADERS },
+      );
+    } catch (err) {
+      if (err instanceof NotebookAiReliabilityError) {
+        return notebookJsonError(err.code, err.message, err.status);
+      }
+      return notebookJsonError("GENERATION_FAILED", "Could not generate general lesson. Please retry.", 502);
+    }
+  }
+
   const allSources = await db.notebookSource.findMany({
     where: { notebookId: notebook.id, userId: session.user.id, deletedAt: null },
     select: {
@@ -143,41 +265,7 @@ export async function POST(request: NextRequest, context: Context) {
     return notebookJsonError("SOURCE_SELECTION_FAILED", "Could not load selected sources.", 500);
   }
 
-  const signal = AbortSignal.any([request.signal, AbortSignal.timeout(52_000)]);
   const sourceNames = bundle.selectedSources.map((s) => s.displayName);
-  const invokeModel = async (
-    candidate: { provider: string; model: string },
-    msgs: Array<{ role: "system" | "user" | "assistant"; content: string }>,
-    sig: AbortSignal,
-  ) => {
-    if (candidate.provider === "groq") {
-      return generateScholarGroqText({
-        messages: msgs,
-        model: candidate.model,
-        temperature: 0.3,
-        maxTokens: 4_000,
-        signal: sig,
-        singleAttempt: true,
-      });
-    }
-    let collected = "";
-    await streamLamSmartRoutedText({
-      routingMode: "think",
-      prompt: "",
-      assistantMode: "study-studio",
-      requestedProvider: candidate.provider,
-      requestedModel: candidate.model,
-      platformPremium: false,
-      messages: msgs,
-      temperature: 0.3,
-      maxTokens: 4_000,
-      signal: sig,
-      onDelta: (delta) => {
-        collected += delta;
-      },
-    });
-    return collected;
-  };
 
   try {
     let reduceContext = bundle.promptContext;

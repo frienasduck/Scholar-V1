@@ -207,15 +207,60 @@ export const generatedArtifactOutputSchema = z
 
 export type GeneratedArtifactOutput = z.infer<typeof generatedArtifactOutputSchema>;
 
+export const generalLessonItemSchema = z
+  .object({
+    title: z.string().trim().min(1).max(240),
+    content: z.string().trim().min(1).max(8_000),
+  })
+  .strict();
+
+export const generalLessonOutputSchema = z
+  .object({
+    title: z.string().trim().min(1).max(240),
+    overview: z.string().trim().min(1).max(2_500),
+    generalTopicNotFromSources: z.literal(true),
+    disclaimer: z.string().trim().min(1).max(400),
+    items: z.array(generalLessonItemSchema).min(1).max(20),
+  })
+  .strict();
+
+export type GeneralLessonOutput = z.infer<typeof generalLessonOutputSchema>;
+
 export const notebookGenerateRequestSchema = z
   .object({
-    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).min(1).max(MAX_PDFS_PER_NOTEBOOK),
+    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).max(MAX_PDFS_PER_NOTEBOOK).default([]),
     artifactType: z.enum(NOTEBOOK_ARTIFACT_TYPES).default("STUDY_GUIDE"),
     focusPrompt: z.string().trim().max(2_000).optional(),
     mapReduce: z.boolean().default(false),
     maxContextTokens: z.number().int().min(1_000).max(24_000).optional(),
+    generalTopicMode: z.boolean().default(false),
+    topicPrompt: z.string().trim().max(500).optional(),
   })
-  .strict();
+  .strict()
+  .superRefine((val, ctx) => {
+    if (val.generalTopicMode) {
+      if (val.selectedSourceIds.length > 0) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["selectedSourceIds"],
+          message: "selectedSourceIds must be empty when generalTopicMode is true.",
+        });
+      }
+      if (!val.topicPrompt || val.topicPrompt.trim().length < 2) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["topicPrompt"],
+          message: "Provide a topicPrompt of at least 2 characters for a general lesson.",
+        });
+      }
+    } else if (val.selectedSourceIds.length < 1) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["selectedSourceIds"],
+        message: "Select at least 1 PDF source unless generalTopicMode is true.",
+      });
+    }
+  });
 
 export const notebookSyncEntityInputSchema = z
   .object({
