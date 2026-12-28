@@ -75,6 +75,7 @@ model User {
   notebookSourceChunks  NotebookSourceChunk[]
   notebookIngestionJobs NotebookIngestionJob[]
   notebookArtifacts     NotebookGeneratedArtifact[]
+  notebookPaperJobs     NotebookPaperJob[]
 }
 
 // Short-lived, owner-scoped transfer buffer; completed bytes move into CustomEbook.
@@ -1107,6 +1108,7 @@ model StudyNotebook {
   chunks            NotebookSourceChunk[]
   ingestionJobs     NotebookIngestionJob[]
   artifacts         NotebookGeneratedArtifact[]
+  paperJobs         NotebookPaperJob[]
 
   @@index([userId, folderId, deletedAt, updatedAtMs])
   @@index([userId, deletedAt, lastOpenedAt])
@@ -1198,4 +1200,31 @@ model NotebookGeneratedArtifact {
   revision      Int           @default(1)
 
   @@index([userId, notebookId, deletedAt, createdAt])
+}
+
+model NotebookPaperJob {
+  id                    String        @id @default(cuid())
+  notebookId            String
+  notebook              StudyNotebook @relation(fields: [notebookId], references: [id], onDelete: Cascade)
+  userId                String
+  user                  User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status                String        @default("READING_SOURCES")
+  stageIndex            Int           @default(1)
+  totalStages           Int           @default(5)
+  stageLabel            String        @default("Reading selected PDFs...")
+  progressFraction      Float         @default(0.05)
+  configJson            Json
+  selectedSourceIdsJson Json          @default("[]")
+  blueprintJson         Json?
+  draftSectionsJson     Json          @default("[]")
+  draftQuestionsJson    Json          @default("[]")
+  markingCursor         Int           @default(0)
+  verifierReportJson    Json?
+  artifactId            String?
+  errorCode             String?
+  errorMessage          String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  @@index([userId, notebookId, status, createdAt])
 }

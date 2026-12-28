@@ -225,10 +225,10 @@ export async function runReliableStructuredGeneration<T>(
     };
   }
 
-  // Exactly ONE JSON repair retry including the exact validation failures.
+  // Exactly ONE JSON repair retry including the exact validation failures (bounded for 8k TPM safety).
   const repairMessages: ReliableMessage[] = [
     ...params.messages,
-    { role: "assistant", content: firstCall.text.slice(0, 8_000) },
+    { role: "assistant", content: firstCall.text.slice(0, 3_500) },
     {
       role: "user",
       content: [

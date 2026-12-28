@@ -56,6 +56,7 @@ export const NOTEBOOK_ARTIFACT_TYPES = [
   "KEY_TERMS",
   "QUIZ",
   "LESSON_OUTLINE",
+  "QUESTION_PAPER",
 ] as const;
 export type NotebookArtifactType = (typeof NOTEBOOK_ARTIFACT_TYPES)[number];
 
