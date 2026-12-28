@@ -69,6 +69,12 @@ model User {
   aiVideos              AIVideo[]
   studyMusicLibrary     StudyMusicLibrary?
   workspaceDocuments    UserWorkspaceDocument[]
+  notebookFolders       NotebookFolder[]
+  studyNotebooks        StudyNotebook[]
+  notebookSources       NotebookSource[]
+  notebookSourceChunks  NotebookSourceChunk[]
+  notebookIngestionJobs NotebookIngestionJob[]
+  notebookArtifacts     NotebookGeneratedArtifact[]
 }
 
 // Short-lived, owner-scoped transfer buffer; completed bytes move into CustomEbook.
@@ -1055,4 +1061,141 @@ model UserWorkspaceDocument {
 
   @@unique([userId, scholarClass, collection, documentId])
   @@index([userId, scholarClass, clientUpdatedAtMs])
+}
+
+// ============================================================================
+// PDF-to-Teach & Multi-PDF AI Notebook Studio (Additive, Class-Agnostic)
+// ============================================================================
+
+model NotebookFolder {
+  id          String          @id @default(cuid())
+  userId      String
+  user        User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name        String
+  colorToken  String          @default("sapphire")
+  createdAt   DateTime        @default(now())
+  updatedAt   DateTime        @updatedAt
+  updatedAtMs BigInt          @default(0)
+  deletedAt   DateTime?
+  revision    Int             @default(1)
+  notebooks   StudyNotebook[]
+
+  @@index([userId, deletedAt, updatedAtMs])
+}
+
+model StudyNotebook {
+  id                String                      @id @default(cuid())
+  userId            String
+  user              User                        @relation(fields: [userId], references: [id], onDelete: Cascade)
+  folderId          String?
+  folder            NotebookFolder?             @relation(fields: [folderId], references: [id], onDelete: SetNull)
+  title             String
+  iconKey           String                      @default("book-open-text")
+  classTag          String?
+  userGoal          String                      @default("LEARN_NEW")
+  familiarityLevel  String                      @default("BRAND_NEW")
+  customFocusPrompt String                      @default("")
+  xpEarned          Int                         @default(0)
+  overallProgress   Float                       @default(0)
+  lastOpenedAt      DateTime                    @default(now())
+  createdAt         DateTime                    @default(now())
+  updatedAt         DateTime                    @updatedAt
+  updatedAtMs       BigInt                      @default(0)
+  deletedAt         DateTime?
+  revision          Int                         @default(1)
+  sources           NotebookSource[]
+  chunks            NotebookSourceChunk[]
+  ingestionJobs     NotebookIngestionJob[]
+  artifacts         NotebookGeneratedArtifact[]
+
+  @@index([userId, folderId, deletedAt, updatedAtMs])
+  @@index([userId, deletedAt, lastOpenedAt])
+}
+
+model NotebookSource {
+  id                      String                @id @default(cuid())
+  notebookId              String
+  notebook                StudyNotebook         @relation(fields: [notebookId], references: [id], onDelete: Cascade)
+  userId                  String
+  user                    User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type                    String                @default("PDF")
+  displayName             String
+  fileSizeBytes           Int                   @default(0)
+  contentHash             String
+  pageCount               Int                   @default(0)
+  extractionStatus        String                @default("UPLOADING")
+  extractedCharCount      Int                   @default(0)
+  isSelectedForGeneration Boolean               @default(true)
+  summarySnippet          String                @default("")
+  errorMessage            String?
+  createdAt               DateTime              @default(now())
+  updatedAt               DateTime              @updatedAt
+  updatedAtMs             BigInt                @default(0)
+  deletedAt               DateTime?
+  revision                Int                   @default(1)
+  chunks                  NotebookSourceChunk[]
+  ingestionJob            NotebookIngestionJob?
+
+  @@unique([notebookId, contentHash])
+  @@index([userId, notebookId, deletedAt, createdAt])
+}
+
+model NotebookSourceChunk {
+  id            String         @id @default(cuid())
+  sourceId      String
+  source        NotebookSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  notebookId    String
+  notebook      StudyNotebook  @relation(fields: [notebookId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  pageStart     Int
+  pageEnd       Int
+  heading       String         @default("")
+  chunkIndex    Int
+  contentText   String
+  tokenEstimate Int            @default(1)
+  createdAt     DateTime       @default(now())
+
+  @@unique([sourceId, chunkIndex])
+  @@index([userId, notebookId, sourceId, chunkIndex])
+}
+
+model NotebookIngestionJob {
+  id                  String         @id @default(cuid())
+  sourceId            String         @unique
+  source              NotebookSource @relation(fields: [sourceId], references: [id], onDelete: Cascade)
+  notebookId          String
+  notebook            StudyNotebook  @relation(fields: [notebookId], references: [id], onDelete: Cascade)
+  userId              String
+  user                User           @relation(fields: [userId], references: [id], onDelete: Cascade)
+  totalBatches        Int            @default(1)
+  receivedBatches     Int            @default(0)
+  acknowledgedBatches Json           @default("[]")
+  receivedChunks      Int            @default(0)
+  status              String         @default("UPLOADING")
+  errorCode           String?
+  errorMessage        String?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  @@index([userId, notebookId, status])
+}
+
+model NotebookGeneratedArtifact {
+  id            String        @id @default(cuid())
+  notebookId    String
+  notebook      StudyNotebook @relation(fields: [notebookId], references: [id], onDelete: Cascade)
+  userId        String
+  user          User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type          String
+  payload       Json
+  sourceIdsUsed Json          @default("[]")
+  citationsJson Json          @default("[]")
+  createdAt     DateTime      @default(now())
+  updatedAt     DateTime      @updatedAt
+  updatedAtMs   BigInt        @default(0)
+  deletedAt     DateTime?
+  revision      Int           @default(1)
+
+  @@index([userId, notebookId, deletedAt, createdAt])
 }
