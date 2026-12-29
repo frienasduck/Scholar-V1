@@ -134,10 +134,11 @@ async function invokeWithFallback(params: {
   }
 
   const lastStatus = statusFromError(lastError);
+  const lastRetryAfter = retryAfterFromError(lastError);
   throw new NotebookAiReliabilityError(
     lastStatus === 429 ? "RATE_LIMITED" : "PROVIDERS_UNAVAILABLE",
     lastStatus === 429
-      ? "All configured AI providers are temporarily rate-limited. Please retry shortly."
+      ? `All configured AI providers are temporarily rate-limited${lastRetryAfter ? ` (retry in ${lastRetryAfter}s)` : ""}. Please retry shortly.`
       : "AI providers are temporarily unavailable. Your sources are safely saved — please retry.",
     lastStatus === 429 ? 429 : 503,
   );

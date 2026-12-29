@@ -1,6 +1,9 @@
 import { getCurriculum } from "@/lib/curriculum-helper";
 import type { Citation } from "./types";
-export function chapterContext(grade: 9 | 11, subject?: string, chapter?: string) {
+export function chapterContext(grade: 9 | 10 | 11, subject?: string, chapter?: string) {
+  if (grade === 10) {
+    return { grade: 10 as const, subjectId: undefined, chapterId: undefined };
+  }
   const curriculum = getCurriculum(grade);
   const match = curriculum.find(s => s.id === subject || s.name.toLowerCase() === subject?.toLowerCase());
   const item = match?.chapters.find(c => c.id === chapter || c.title.toLowerCase() === chapter?.toLowerCase());

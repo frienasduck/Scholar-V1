@@ -7,7 +7,7 @@ import { enforceRateLimit, RateLimitError } from "@/lib/security/rate-limit";
 export const runtime = "nodejs";
 
 const querySchema = z.object({
-  profileId: z.string().regex(/^class-(9|11)$/),
+  profileId: z.string().regex(/^class-(9|10|11)$/),
 }).strict();
 
 export async function GET(request: NextRequest) {

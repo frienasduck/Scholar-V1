@@ -9,7 +9,7 @@ export type LamVisualState =
 export interface LamPageContext {
   profileId: string;
   profileName: string;
-  scholarClass: 9 | 11;
+  scholarClass: 9 | 10 | 11;
   currentView: string;
   currentRoute: string;
   subjectTitle?: string;
@@ -177,7 +177,7 @@ export interface LamPluginPyqData {
 export interface LamPluginPdfData {
   title: string;
   subtitle: string;
-  scholarClass?: 9 | 11;
+  scholarClass?: 9 | 10 | 11;
   fullMarkdown: string;
   sections: Array<{ heading: string; body: string }>;
 }
@@ -290,7 +290,7 @@ export interface LamPluginExecution {
   pluginName: string;
   category?: string;
   rawPrompt?: string;
-  scholarClass?: 9 | 11;
+  scholarClass?: 9 | 10 | 11;
   isPlus?: boolean;
   status: LamPluginExecutionStatus;
   progressStage?: string;

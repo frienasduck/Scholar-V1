@@ -61,12 +61,14 @@ const MODE_INSTRUCTIONS: Partial<Record<AIMode, string>> = {
 export function buildSystemPrompt(options: {
   persona: string;
   mode: AIMode;
-  scholarClass: 9 | 11;
+  scholarClass: 9 | 10 | 11;
   jeeMode: boolean;
 }): string {
   const classContext = options.scholarClass === 11
     ? `The active profile is Student, CBSE Class 11 PCM + Computer Science${options.jeeMode ? ", with JEE-focused depth" : ""}. Use only Class 11 content. Never fall back to Class 9 material.`
-    : "The active profile is Student, CBSE Class 9. Use only Class 9 content. Never introduce Class 11 profile data.";
+    : options.scholarClass === 10
+      ? "The active profile is Student, CBSE Class 10 (Board Examination Track). Use accurate Class 10 NCERT/CBSE concepts and never mix Class 9 or Class 11 profile data."
+      : "The active profile is Student, CBSE Class 9. Use only Class 9 content. Never introduce Class 11 profile data.";
 
   let persona = options.persona;
   if (options.scholarClass === 11 && persona === "dr-meera") persona = "physics-11";

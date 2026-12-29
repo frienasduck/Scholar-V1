@@ -6,7 +6,7 @@ import { requireEntitlement } from "@/lib/subscriptions/entitlements";
 import { recordAudit } from "@/lib/subscriptions/audit";
 import { readBoundedJson, RequestBodyError } from "@/lib/security/request-body";
 
-const schema = z.object({ scholarClass: z.union([z.literal(9), z.literal(11)]) });
+const schema = z.object({ scholarClass: z.union([z.literal(9), z.literal(10), z.literal(11)]) });
 
 export async function PATCH(request: NextRequest) {
   const user = await getSessionUser();
@@ -19,7 +19,7 @@ export async function PATCH(request: NextRequest) {
     return NextResponse.json({ error: "REQUEST_FAILED" }, { status: 400 });
   }
   const input = schema.safeParse(raw);
-  if (!input.success) return NextResponse.json({ error: "Choose Class 9 or Class 11." }, { status: 400 });
+  if (!input.success) return NextResponse.json({ error: "Choose Class 9, Class 10, or Class 11." }, { status: 400 });
   if (input.data.scholarClass === 9) {
     const gate = await requireEntitlement("class_9_access");
     if (!gate.ok) return gate.response;

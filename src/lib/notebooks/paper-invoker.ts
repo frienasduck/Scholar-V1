@@ -9,7 +9,7 @@ export const invokeNotebookServerModel: PaperModelInvoker = async (candidate, ms
       messages: msgs,
       model: candidate.model,
       temperature: 0.25,
-      maxTokens: 2_800,
+      maxTokens: 5_500,
       signal: sig,
       singleAttempt: true,
     });
@@ -24,7 +24,7 @@ export const invokeNotebookServerModel: PaperModelInvoker = async (candidate, ms
     platformPremium: false,
     messages: msgs,
     temperature: 0.25,
-    maxTokens: 2_800,
+    maxTokens: 5_500,
     signal: sig,
     onDelta: (delta) => {
       collected += delta;

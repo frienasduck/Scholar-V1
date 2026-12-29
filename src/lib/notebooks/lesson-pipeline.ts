@@ -180,12 +180,12 @@ export async function runFastBlueprintAndModule1(params: {
     allSources: params.allSources,
     allChunks: params.allChunks,
     selectedSourceIds: params.selectedSourceIds,
-    maxContextTokens: 6_000,
+    maxContextTokens: 4_000,
     query: params.focusInstructions,
   });
 
   const sourceNames = bundle.selectedSources.map((s) => s.displayName);
-  const { contextText, usedChunks } = buildCompactContextForModule(bundle, null, 6_400);
+  const { contextText, usedChunks } = buildCompactContextForModule(bundle, null, 4_200);
 
   // Step A: Fast Blueprint (5–6 numbered modules with a Checkpoint quiz every 3–4 modules)
   const bpSystem = [

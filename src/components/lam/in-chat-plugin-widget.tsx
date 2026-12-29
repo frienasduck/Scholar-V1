@@ -199,7 +199,7 @@ export function InChatPluginWidget({
         body = (
           <InChatSlideshowWidget
             data={deckData}
-            scholarClass={execution.scholarClass}
+            scholarClass={execution.scholarClass === 9 ? 9 : 11}
             interaction={execution.userInteraction}
             onUpdateInteraction={onUpdateInteraction}
           />
@@ -216,7 +216,7 @@ export function InChatPluginWidget({
       break;
     case "pdf":
       if (execution.pdfData) {
-        body = <InChatPdfWidget data={execution.pdfData} fallbackClass={execution.scholarClass} />;
+        body = <InChatPdfWidget data={execution.pdfData} fallbackClass={execution.scholarClass === 9 ? 9 : 11} />;
         refinePresets = ["Expand solved examples", "Add a quick-revision table", "Make it exam-cram concise"];
       }
       break;
@@ -372,7 +372,7 @@ function PluginWidgetFooter({
       const res = await saveArtifactToResources({
         title: `${execution.pluginName}: ${seed.title}`,
         text: seed.bodyText,
-        scholarClass: execution.scholarClass ?? scholarClass,
+        scholarClass: (execution.scholarClass ?? scholarClass) === 9 ? 9 : 11,
       });
       setSavedResources(true);
       onUpdateInteraction?.({ savedToResources: true });
@@ -1517,7 +1517,7 @@ function InChatPdfWidget({
       title: data.title,
       subtitle: data.subtitle,
       bodyHtml: mdToHtml(data.fullMarkdown),
-      scholarClass: data.scholarClass ?? fallbackClass ?? userClass,
+      scholarClass: (data.scholarClass ?? fallbackClass ?? userClass) === 9 ? 9 : 11,
     });
     toast.success("Opened publication PDF export.");
   };

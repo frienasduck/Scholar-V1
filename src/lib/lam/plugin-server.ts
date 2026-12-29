@@ -76,7 +76,7 @@ export const PLUGIN_EXECUTE_REQUEST_SCHEMA = z.object({
   executionId: z.string().uuid(),
   pluginId: z.string().trim().min(1).max(80),
   prompt: z.string().trim().max(4_000).default(""),
-  scholarClass: z.union([z.literal(9), z.literal(11)]).default(11),
+  scholarClass: z.union([z.literal(9), z.literal(10), z.literal(11)]).default(11),
   jeeMode: z.boolean().default(false),
   subjectTitle: z.string().trim().max(120).optional(),
   chapterTitle: z.string().trim().max(180).optional(),

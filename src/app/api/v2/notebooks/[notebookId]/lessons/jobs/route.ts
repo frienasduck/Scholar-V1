@@ -9,6 +9,7 @@ import {
   notebookJsonError,
   requireNotebookSession,
 } from "@/lib/notebooks/auth";
+import { AIProviderError } from "@/lib/ai/errors";
 import { NotebookAiReliabilityError } from "@/lib/notebooks/ai-reliability";
 import { SourceSelectionError } from "@/lib/notebooks/source-selection";
 import { invokeNotebookServerModel } from "@/lib/notebooks/paper-invoker";
@@ -220,6 +221,10 @@ export async function POST(request: NextRequest, context: Context) {
     if (err instanceof NotebookAiReliabilityError) {
       return notebookJsonError(err.code, err.message, err.status);
     }
+    if (err instanceof AIProviderError) {
+      return notebookJsonError(err.code, err.message, err.status, err.retryAfterSeconds);
+    }
+    console.warn("[Notebooks lesson blueprint error]", err instanceof Error ? err.message : String(err));
     return notebookJsonError("LESSON_BLUEPRINT_FAILED", "Could not generate lesson blueprint. Please retry.", 502);
   }
 }

@@ -16,7 +16,7 @@ const schema = z.object({
   password: z.string().min(8).max(128),
   name: z.string().trim().min(1).max(80),
   confirmPassword: z.string().max(128).optional(),
-  scholarClass: z.union([z.literal(9), z.literal(11)]).optional(),
+  scholarClass: z.union([z.literal(9), z.literal(10), z.literal(11)]).optional(),
 }).strict().refine((value) => value.confirmPassword === undefined || value.confirmPassword === value.password);
 
 export async function POST(request: NextRequest) {

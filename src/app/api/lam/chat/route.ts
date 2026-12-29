@@ -37,7 +37,7 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 const pageContextSchema = z.object({
-  profileId: z.string().regex(/^class-(9|11)$/), profileName: z.string().trim().max(80), scholarClass: z.union([z.literal(9), z.literal(11)]),
+  profileId: z.string().regex(/^class-(9|10|11)$/), profileName: z.string().trim().max(80), scholarClass: z.union([z.literal(9), z.literal(10), z.literal(11)]),
   currentView: z.string().trim().max(80), currentRoute: z.string().trim().max(200), subjectTitle: z.string().trim().max(100).optional(),
   chapterTitle: z.string().trim().max(180).optional(), ebookTitle: z.string().trim().max(180).optional(), sourcePageNumber: z.number().int().min(1).max(2_000).optional(),
   selectedQuestionId: z.string().trim().max(120).optional(), selectedText: z.string().trim().max(4_000).optional(),
@@ -47,7 +47,7 @@ const pageContextSchema = z.object({
 }).strict();
 
 const schema = z.object({
-  profileId: z.string().regex(/^class-(9|11)$/),
+  profileId: z.string().regex(/^class-(9|10|11)$/),
   message: z.string().trim().min(1).max(4_000),
   inputMode: z.enum(["text", "voice"]),
   assistantMode: z.enum(LAM_MODES),

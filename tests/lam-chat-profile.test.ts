@@ -83,7 +83,7 @@ function makeLamRequest(body: Record<string, unknown>) {
   });
 }
 
-function validPayload(scholarClass: 9 | 11, profileId: string = `class-${scholarClass}`, message = "yoo") {
+function validPayload(scholarClass: 9 | 10 | 11, profileId: string = `class-${scholarClass}`, message = "yoo") {
   return {
     profileId,
     message,
@@ -109,6 +109,13 @@ describe("POST /api/lam/chat profile matching", () => {
 
   test("accepts Class 9 requests (previously broken by slice(-2) returning '-9')", async () => {
     const res = await POST(makeLamRequest(validPayload(9, "class-9", "yoo")));
+    expect(res.status).toBe(200);
+    const body = await res.text();
+    expect(body).toContain("Hello from LAM!");
+  });
+
+  test("accepts Class 10 requests cleanly", async () => {
+    const res = await POST(makeLamRequest(validPayload(10, "class-10", "explain ohms law")));
     expect(res.status).toBe(200);
     const body = await res.text();
     expect(body).toContain("Hello from LAM!");
