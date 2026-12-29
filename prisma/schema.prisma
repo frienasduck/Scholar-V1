@@ -76,6 +76,7 @@ model User {
   notebookIngestionJobs NotebookIngestionJob[]
   notebookArtifacts     NotebookGeneratedArtifact[]
   notebookPaperJobs     NotebookPaperJob[]
+  notebookLessonJobs    NotebookLessonJob[]
 }
 
 // Short-lived, owner-scoped transfer buffer; completed bytes move into CustomEbook.
@@ -1109,6 +1110,7 @@ model StudyNotebook {
   ingestionJobs     NotebookIngestionJob[]
   artifacts         NotebookGeneratedArtifact[]
   paperJobs         NotebookPaperJob[]
+  lessonJobs        NotebookLessonJob[]
 
   @@index([userId, folderId, deletedAt, updatedAtMs])
   @@index([userId, deletedAt, lastOpenedAt])
@@ -1220,6 +1222,29 @@ model NotebookPaperJob {
   draftQuestionsJson    Json          @default("[]")
   markingCursor         Int           @default(0)
   verifierReportJson    Json?
+  artifactId            String?
+  errorCode             String?
+  errorMessage          String?
+  createdAt             DateTime      @default(now())
+  updatedAt             DateTime      @updatedAt
+
+  @@index([userId, notebookId, status, createdAt])
+}
+
+
+model NotebookLessonJob {
+  id                    String        @id @default(cuid())
+  notebookId            String
+  notebook              StudyNotebook @relation(fields: [notebookId], references: [id], onDelete: Cascade)
+  userId                String
+  user                  User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  status                String        @default("BLUEPRINT")
+  stageLabel            String        @default("Building lesson blueprint...")
+  progressFraction      Float         @default(0.05)
+  selectedSourceIdsJson Json          @default("[]")
+  blueprintJson         Json?
+  modulesJson           Json          @default("[]")
+  moduleStatesJson      Json          @default("[]")
   artifactId            String?
   errorCode             String?
   errorMessage          String?
