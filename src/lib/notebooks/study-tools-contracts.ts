@@ -33,8 +33,7 @@ export const studyNoteDefinitionDraftSchema = z
     term: z.string().trim().min(1).max(120),
     definition: z.string().trim().min(6).max(800),
     citations: z.array(notebookCitationSchema).min(1).max(6),
-  })
-  .strict();
+  });
 
 export const studyNoteDefinitionSchema = z
   .object({
@@ -52,8 +51,7 @@ export const studyNoteFormulaOrSyntaxDraftSchema = z
     explanation: z.string().trim().min(4).max(600),
     kind: z.enum(["FORMULA", "SYNTAX"]).default("FORMULA"),
     citations: z.array(notebookCitationSchema).min(1).max(6),
-  })
-  .strict();
+  });
 
 export const studyNoteFormulaOrSyntaxSchema = z
   .object({
@@ -106,10 +104,9 @@ export const studyNoteDiagramOrTableDraftSchema = z
     kind: z.enum(["TABLE", "DIAGRAM"]),
     headers: z.array(noUrlString(60)).max(6).default([]),
     rows: z.array(z.array(noUrlString(200)).min(1).max(6)).max(10).default([]),
-    diagram: visualDiagramSpecSchema.optional(),
+    diagram: visualDiagramSpecSchema.nullish().transform((v) => v ?? undefined),
     citations: z.array(notebookCitationSchema).min(1).max(6),
   })
-  .strict()
   .superRefine(refineDiagramOrTable);
 
 export const studyNoteDiagramOrTableSchema = z
@@ -132,8 +129,7 @@ export const studyNoteExamTrapDraftSchema = z
     mistake: z.string().trim().min(4).max(400),
     correction: z.string().trim().min(4).max(500),
     citations: z.array(notebookCitationSchema).min(1).max(6),
-  })
-  .strict();
+  });
 
 export const studyNoteExamTrapSchema = z
   .object({
@@ -153,8 +149,7 @@ export const studyNotesDraftSchema = z
     formulaCheatSheet: z.array(studyNoteFormulaOrSyntaxDraftSchema).max(12).default([]),
     diagramsAndTables: z.array(studyNoteDiagramOrTableDraftSchema).max(6).default([]),
     examTraps: z.array(studyNoteExamTrapDraftSchema).min(1).max(8),
-  })
-  .strict();
+  });
 
 export const studyNotesArtifactSchema = z
   .object({
@@ -193,8 +188,7 @@ export const quizTopicDraftSchema = z
     description: z.string().trim().min(4).max(280),
     targetSourceNames: z.array(z.string().trim().min(1).max(200)).min(1).max(6),
     targetPages: z.array(z.number().int().min(1).max(2_000)).min(1).max(12),
-  })
-  .strict();
+  });
 
 export const quizTopicItemSchema = z
   .object({
@@ -210,8 +204,7 @@ export const quizTopicsDraftSchema = z
   .object({
     welcomeSummary: z.string().trim().min(10).max(600),
     topics: z.array(quizTopicDraftSchema).min(4).max(8),
-  })
-  .strict();
+  });
 
 export const quizTopicsArtifactSchema = z
   .object({
@@ -234,8 +227,7 @@ export const quizQuestionDraftSchema = z
     explanation: z.string().trim().min(6).max(1_200),
     difficultyLabel: z.enum(QUIZ_DIFFICULTY_LABELS).default("STANDARD"),
     citations: z.array(notebookCitationSchema).min(1).max(6),
-  })
-  .strict();
+  });
 
 export const quizQuestionSchema = z
   .object({
@@ -255,8 +247,7 @@ export const quizSetDraftSchema = z
   .object({
     title: z.string().trim().min(2).max(160),
     questions: z.array(quizQuestionDraftSchema).min(4).max(15),
-  })
-  .strict();
+  });
 
 export const quizSetArtifactSchema = z
   .object({
@@ -299,8 +290,7 @@ export const flashcardDraftSchema = z
     hint: z.string().trim().max(240).default(""),
     tag: z.string().trim().max(60).default(""),
     citations: z.array(notebookCitationSchema).min(1).max(6),
-  })
-  .strict();
+  });
 
 export const flashcardItemSchema = z
   .object({
@@ -319,8 +309,7 @@ export const flashcardBatchDraftSchema = z
     cards: z.array(flashcardDraftSchema).min(1).max(30),
     materialExhausted: z.boolean().default(false),
     exhaustionReason: z.string().trim().max(320).default(""),
-  })
-  .strict();
+  });
 
 export const flashcardDeckArtifactSchema = z
   .object({

@@ -14,16 +14,14 @@ export const podcastSegmentDraftSchema = z
     text: z.string().trim().min(10).max(900),
     exampleNote: z.string().trim().max(240).default(""),
     citations: z.array(notebookCitationSchema).min(1).max(6),
-  })
-  .strict();
+  });
 
 export const podcastScriptDraftSchema = z
   .object({
     title: z.string().trim().min(2).max(160),
     subtitle: z.string().trim().max(280).default(""),
     segments: z.array(podcastSegmentDraftSchema).min(6).max(26),
-  })
-  .strict();
+  });
 
 export const podcastSegmentSchema = z
   .object({
