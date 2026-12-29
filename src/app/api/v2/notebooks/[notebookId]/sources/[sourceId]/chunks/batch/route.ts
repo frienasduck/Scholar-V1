@@ -10,9 +10,9 @@ import {
 import { estimateTokens } from "@/lib/notebooks/chunking";
 import {
   MAX_CHUNK_BATCH_BYTES,
-  MIN_CHARS_PER_PAGE_SCANNED,
   notebookChunkBatchSchema,
 } from "@/lib/notebooks/contracts";
+import { resolveFinalChunkBatchStatus } from "@/lib/notebooks/media-sources";
 
 export const runtime = "nodejs";
 export const maxDuration = 60;
@@ -111,16 +111,15 @@ export async function POST(request: NextRequest, context: Context) {
     let errorMessage: string | null = null;
 
     if (isFinal) {
-      const charsPerPage = effectivePageCount > 0 ? effectiveChars / effectivePageCount : effectiveChars;
-      if (effectiveChars === 0 || totalChunks === 0) {
-        nextStatus = "SCANNED_LOW_TEXT";
-        errorMessage = "No readable text was found in this PDF. It appears to be scanned or blank and will not be sent to AI.";
-      } else if (batch.scannedLowText || charsPerPage < MIN_CHARS_PER_PAGE_SCANNED) {
-        nextStatus = "SCANNED_LOW_TEXT";
-        errorMessage = `Only ${charsPerPage.toFixed(1)} characters/page were extracted (below ${MIN_CHARS_PER_PAGE_SCANNED}). Run on-device OCR before generating lessons.`;
-      } else {
-        nextStatus = "READY";
-      }
+      const resolved = resolveFinalChunkBatchStatus({
+        sourceType: source.type,
+        effectiveChars,
+        effectivePageCount,
+        totalChunks,
+        scannedLowText: batch.scannedLowText,
+      });
+      nextStatus = resolved.status;
+      errorMessage = resolved.errorMessage;
     }
 
     const updatedSource = await tx.notebookSource.update({

@@ -1,4 +1,5 @@
 import { estimateTokens } from "./chunking";
+import { MIN_CHARS_PER_PAGE_SCANNED } from "./contracts";
 
 export const MAX_AUDIO_SEGMENT_BYTES = 3_600_000; // ~3.43 MB, safely under Vercel's 4.5 MB cap
 export const MAX_AUDIO_MULTIPART_BYTES = 4 * 1024 * 1024;
@@ -722,4 +723,44 @@ export function shiftTranscriptionSegments(
       text: trimmedFallback,
     },
   ];
+}
+
+/**
+ * Determines the final `extractionStatus` and error message for a completed chunk batch.
+ * Only PDFs enforce the 40 chars/page scanned-PDF heuristic; `BLANK_NOTE`, `YOUTUBE`,
+ * and `AUDIO_RECORDING` sources become `READY` whenever they contain non-empty text chunks.
+ */
+export function resolveFinalChunkBatchStatus(params: {
+  sourceType: string;
+  effectiveChars: number;
+  effectivePageCount: number;
+  totalChunks: number;
+  scannedLowText?: boolean;
+}): { status: "READY" | "SCANNED_LOW_TEXT" | "FAILED"; errorMessage: string | null } {
+  const { sourceType, effectiveChars, effectivePageCount, totalChunks, scannedLowText } = params;
+  const isPdf = sourceType === "PDF";
+
+  if (effectiveChars === 0 || totalChunks === 0) {
+    return isPdf
+      ? {
+          status: "SCANNED_LOW_TEXT",
+          errorMessage: "No readable text was found in this PDF. It appears to be scanned or blank and will not be sent to AI.",
+        }
+      : {
+          status: "FAILED",
+          errorMessage: "No readable text was found in this source. Add text or re-try extraction before generating.",
+        };
+  }
+
+  if (isPdf) {
+    const charsPerPage = effectivePageCount > 0 ? effectiveChars / effectivePageCount : effectiveChars;
+    if (scannedLowText || charsPerPage < MIN_CHARS_PER_PAGE_SCANNED) {
+      return {
+        status: "SCANNED_LOW_TEXT",
+        errorMessage: `Only ${charsPerPage.toFixed(1)} characters/page were extracted (below ${MIN_CHARS_PER_PAGE_SCANNED}). Run on-device OCR before generating lessons.`,
+      };
+    }
+  }
+
+  return { status: "READY", errorMessage: null };
 }

@@ -10,6 +10,7 @@ import {
   parseJson3Captions,
   parsePastedTranscriptWithTimestamps,
   parseXmlCaptions,
+  resolveFinalChunkBatchStatus,
   shiftTranscriptionSegments,
 } from "../src/lib/notebooks/media-sources";
 import { buildGroundedSourceBundle } from "../src/lib/notebooks/source-selection";
@@ -218,5 +219,43 @@ describe("PDF-to-Teach Milestone 9 — YouTube, Audio Recording & Blank Note Sou
     expect(bundle.promptContext).toContain("YOUTUBE_CELL_FACT");
     expect(bundle.promptContext).toContain("AUDIO_MOMENTUM_FACT");
     expect(bundle.promptContext).toContain("BLANK_NOTE_FORMULA");
+  });
+
+  test("resolveFinalChunkBatchStatus skips scanned-PDF heuristic for non-PDF sources", () => {
+    expect(
+      resolveFinalChunkBatchStatus({
+        sourceType: "BLANK_NOTE",
+        effectiveChars: 25,
+        effectivePageCount: 1,
+        totalChunks: 1,
+      }),
+    ).toEqual({ status: "READY", errorMessage: null });
+
+    expect(
+      resolveFinalChunkBatchStatus({
+        sourceType: "AUDIO_RECORDING",
+        effectiveChars: 150,
+        effectivePageCount: 5, // 30 chars/min (< 40)
+        totalChunks: 3,
+      }),
+    ).toEqual({ status: "READY", errorMessage: null });
+
+    expect(
+      resolveFinalChunkBatchStatus({
+        sourceType: "YOUTUBE",
+        effectiveChars: 0,
+        effectivePageCount: 1,
+        totalChunks: 0,
+      }).status,
+    ).toBe("FAILED");
+
+    expect(
+      resolveFinalChunkBatchStatus({
+        sourceType: "PDF",
+        effectiveChars: 25,
+        effectivePageCount: 1,
+        totalChunks: 1,
+      }).status,
+    ).toBe("SCANNED_LOW_TEXT");
   });
 });
