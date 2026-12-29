@@ -8,6 +8,7 @@ import {
 import type { RoutedCandidate } from "@/lib/ai/provider-registry";
 import {
   buildGroundedSourceBundle,
+  isGeneralTopicOnlySelection,
   verifyCitationsAgainstChunks,
   type GroundedSourceBundle,
   type SelectableChunk,
@@ -39,8 +40,7 @@ const module1DraftSchema = z
     outlineBullets: z.array(z.string().trim().min(2).max(180)).min(3).max(6),
     warmupMcq: mcqCardSchema.omit({ id: true, type: true }),
     warmupBlank: fillInTheBlankDraftBaseSchema,
-  })
-  .strict();
+  });
 
 const moduleBodyCardDraftSchema = z.union([
   conceptNarrativeCardSchema.omit({ id: true }),
@@ -50,11 +50,9 @@ const moduleBodyCardDraftSchema = z.union([
   visualDiagramCardSchema.omit({ id: true }),
 ]);
 
-const singleModuleOutputSchema = z
-  .object({
-    cards: z.array(moduleBodyCardDraftSchema).min(3).max(7),
-  })
-  .strict();
+const singleModuleOutputSchema = z.object({
+  cards: z.array(moduleBodyCardDraftSchema).min(3).max(7),
+});
 
 function normalizeInlineMath(raw: string): string {
   return raw.replace(/\bsqrt\s*\(\s*([^()]+?)\s*\)/gi, (_m, inner: string) =>
@@ -217,6 +215,9 @@ export async function runFastBlueprintAndModule1(params: {
     candidates: params.candidates,
     invokeModel: params.invokeModel,
     semanticValidate: (bp) => {
+      if (isGeneralTopicOnlySelection(bundle.selectedSources)) {
+        return { valid: true, invalidReasons: [] };
+      }
       const allowedNames = new Set(bundle.selectedSources.map((s) => s.displayName.toLowerCase()));
       const sourceIdByName = new Map(
         bundle.selectedSources.map((s) => [s.displayName.toLowerCase(), s.id]),
@@ -250,7 +251,11 @@ export async function runFastBlueprintAndModule1(params: {
     },
   });
 
-  const normalizedModules = ensureCheckpointCadence(bpResult.data.modules);
+  const normalizedModules = ensureCheckpointCadence(bpResult.data.modules).map((m) =>
+    isGeneralTopicOnlySelection(bundle.selectedSources)
+      ? { ...m, targetSourceNames: [bundle.selectedSources[0].displayName], targetPages: [1] }
+      : m,
+  );
   const blueprint: LessonBlueprint = {
     ...bpResult.data,
     modules: normalizedModules,

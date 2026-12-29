@@ -127,15 +127,13 @@ export const lessonDiagnosticOptionSchema = z
   })
   .strict();
 
-export const conceptNarrativeCardSchema = z
-  .object({
-    id: z.string().trim().min(1).max(80),
-    type: z.literal("CONCEPT_NARRATIVE"),
-    heading: z.string().trim().min(1).max(140),
-    body: z.string().trim().min(12).max(1_800),
-    citations: z.array(notebookCitationSchema).min(1).max(8),
-  })
-  .strict();
+export const conceptNarrativeCardSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  type: z.literal("CONCEPT_NARRATIVE"),
+  heading: z.string().trim().min(1).max(140),
+  body: z.string().trim().min(12).max(1_800),
+  citations: z.array(notebookCitationSchema).min(1).max(8),
+});
 
 export const outlineCardSchema = z
   .object({
@@ -157,18 +155,16 @@ export const diagnosticCardSchema = z
   })
   .strict();
 
-export const mcqCardSchema = z
-  .object({
-    id: z.string().trim().min(1).max(80),
-    type: z.literal("MCQ"),
-    question: z.string().trim().min(8).max(1_000),
-    options: z.array(z.string().trim().min(1).max(320)).length(4),
-    correctIndex: z.number().int().min(0).max(3),
-    reinforcement: z.string().trim().min(4).max(320),
-    explanation: z.string().trim().min(4).max(1_200),
-    citations: z.array(notebookCitationSchema).min(1).max(8),
-  })
-  .strict();
+export const mcqCardSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  type: z.literal("MCQ"),
+  question: z.string().trim().min(8).max(1_000),
+  options: z.array(z.string().trim().min(1).max(320)).length(4),
+  correctIndex: z.number().int().min(0).max(3),
+  reinforcement: z.string().trim().min(4).max(320),
+  explanation: z.string().trim().min(4).max(1_200),
+  citations: z.array(notebookCitationSchema).min(1).max(8),
+});
 
 export const fillInTheBlankDraftBaseSchema = z
   .object({
@@ -179,7 +175,6 @@ export const fillInTheBlankDraftBaseSchema = z
     explanation: z.string().trim().min(4).max(800),
     citations: z.array(notebookCitationSchema).min(1).max(8),
   })
-  .strict()
   .superRefine((val, ctx) => {
     const matched = val.wordBank.some(
       (w) => w.toLowerCase() === val.correctWord.toLowerCase(),
@@ -203,7 +198,6 @@ export const fillInTheBlankBodyDraftSchema = z
     explanation: z.string().trim().min(4).max(800),
     citations: z.array(notebookCitationSchema).min(1).max(8),
   })
-  .strict()
   .superRefine((val, ctx) => {
     const matched = val.wordBank.some(
       (w) => w.toLowerCase() === val.correctWord.toLowerCase(),
@@ -242,30 +236,26 @@ export const fillInTheBlankCardSchema = z
     }
   });
 
-export const codeOrFormulaCardSchema = z
-  .object({
-    id: z.string().trim().min(1).max(80),
-    type: z.literal("CODE_OR_FORMULA"),
-    mode: z.enum(["CODE", "FORMULA"]),
-    title: z.string().trim().min(1).max(140),
-    language: z.string().trim().max(30).default(""),
-    content: z.string().trim().min(2).max(2_500),
-    output: z.string().trim().max(600).default(""),
-    takeaway: z.string().trim().min(4).max(400),
-    citations: z.array(notebookCitationSchema).min(1).max(8),
-  })
-  .strict();
+export const codeOrFormulaCardSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  type: z.literal("CODE_OR_FORMULA"),
+  mode: z.enum(["CODE", "FORMULA"]),
+  title: z.string().trim().min(1).max(140),
+  language: z.string().trim().max(30).default(""),
+  content: z.string().trim().min(2).max(2_500),
+  output: z.string().trim().max(600).default(""),
+  takeaway: z.string().trim().min(4).max(400),
+  citations: z.array(notebookCitationSchema).min(1).max(8),
+});
 
-export const visualDiagramCardSchema = z
-  .object({
-    id: z.string().trim().min(1).max(80),
-    type: z.literal("VISUAL_DIAGRAM"),
-    title: z.string().trim().min(1).max(140),
-    caption: z.string().trim().min(4).max(400),
-    citations: z.array(notebookCitationSchema).min(1).max(8),
-    diagram: visualDiagramSpecSchema,
-  })
-  .strict();
+export const visualDiagramCardSchema = z.object({
+  id: z.string().trim().min(1).max(80),
+  type: z.literal("VISUAL_DIAGRAM"),
+  title: z.string().trim().min(1).max(140),
+  caption: z.string().trim().min(4).max(400),
+  citations: z.array(notebookCitationSchema).min(1).max(8),
+  diagram: visualDiagramSpecSchema,
+});
 
 export const sectionCompleteCardSchema = z
   .object({
@@ -290,27 +280,23 @@ export const lessonCardSchema = z.union([
 
 export type LessonCard = z.infer<typeof lessonCardSchema>;
 
-export const lessonModuleBlueprintSchema = z
-  .object({
-    index: z.number().int().min(1).max(12),
-    title: z.string().trim().min(2).max(120),
-    summary: z.string().trim().min(4).max(280),
-    isCheckpoint: z.boolean().default(false),
-    targetSourceNames: z.array(z.string().trim().min(1).max(200)).min(1).max(6),
-    targetPages: z.array(z.number().int().min(1).max(2_000)).min(1).max(12),
-  })
-  .strict();
+export const lessonModuleBlueprintSchema = z.object({
+  index: z.number().int().min(1).max(12),
+  title: z.string().trim().min(2).max(120),
+  summary: z.string().trim().min(4).max(280),
+  isCheckpoint: z.boolean().default(false),
+  targetSourceNames: z.array(z.string().trim().min(1).max(200)).min(1).max(6),
+  targetPages: z.array(z.number().int().min(1).max(2_000)).min(1).max(12),
+});
 
 export type LessonModuleBlueprint = z.infer<typeof lessonModuleBlueprintSchema>;
 
-export const lessonBlueprintSchema = z
-  .object({
-    title: z.string().trim().min(3).max(140),
-    iconKey: z.string().trim().min(1).max(40).default("book"),
-    overview: z.string().trim().min(8).max(600),
-    modules: z.array(lessonModuleBlueprintSchema).min(3).max(9),
-  })
-  .strict();
+export const lessonBlueprintSchema = z.object({
+  title: z.string().trim().min(3).max(140),
+  iconKey: z.string().trim().min(1).max(40).default("book"),
+  overview: z.string().trim().min(8).max(600),
+  modules: z.array(lessonModuleBlueprintSchema).min(3).max(9),
+});
 
 export type LessonBlueprint = z.infer<typeof lessonBlueprintSchema>;
 

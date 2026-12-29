@@ -241,6 +241,7 @@ export async function POST(request: NextRequest, context: Context) {
       return notebookJsonError(err.code, err.message, err.status);
     }
     if (err instanceof NotebookAiReliabilityError) {
+      console.warn("[Notebooks lesson reliability error]", { code: err.code, details: err.details?.slice(0, 6) });
       return notebookJsonError(err.code, err.message, err.status);
     }
     if (err instanceof AIProviderError) {

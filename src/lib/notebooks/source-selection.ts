@@ -267,6 +267,10 @@ export function buildGroundedSourceBundle(params: {
 
 export const GENERAL_TOPIC_SOURCE_ID = "topic-general";
 
+export function isGeneralTopicOnlySelection(selectedSources: SelectableSource[]): boolean {
+  return selectedSources.length === 1 && selectedSources[0].id === GENERAL_TOPIC_SOURCE_ID;
+}
+
 /**
  * Builds an explicit, opt-in synthetic source/chunk bundle when a student chooses
  * **Topic-Only Mode** (`selectedSourceIds: []` + non-empty `topicPrompt`).
@@ -329,6 +333,9 @@ export function verifyCitationsAgainstChunks(
   selectedSources: SelectableSource[],
   selectedChunks: SelectableChunk[],
 ): CitationCheckResult {
+  if (isGeneralTopicOnlySelection(selectedSources)) {
+    return { valid: true, invalidReasons: [] };
+  }
   const validPagesBySource = new Map<string, Set<number>>();
   const sourceNameLookup = new Map<string, string>();
   for (const src of selectedSources) {
