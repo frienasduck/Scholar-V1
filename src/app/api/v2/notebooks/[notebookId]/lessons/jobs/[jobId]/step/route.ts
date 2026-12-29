@@ -9,6 +9,7 @@ import {
   requireNotebookSession,
 } from "@/lib/notebooks/auth";
 import { invokeNotebookServerModel } from "@/lib/notebooks/paper-invoker";
+import { createGeneralTopicSyntheticSources } from "@/lib/notebooks/source-selection";
 import {
   stepLessonJobRequestSchema,
   type InteractiveLessonArtifact,
@@ -148,32 +149,49 @@ export async function POST(request: NextRequest, context: Context) {
     ? (job.selectedSourceIdsJson as string[]).filter((s) => typeof s === "string")
     : [];
 
-  const [selectedSources, selectedChunks] = await Promise.all([
-    db.notebookSource.findMany({
-      where: {
-        notebookId: notebook.id,
-        userId: session.user.id,
-        id: { in: selectedSourceIds },
-        deletedAt: null,
-      },
-      select: {
-        id: true,
-        notebookId: true,
-        userId: true,
-        displayName: true,
-        extractionStatus: true,
-        extractedCharCount: true,
-      },
-    }),
-    db.notebookSourceChunk.findMany({
-      where: {
-        notebookId: notebook.id,
-        userId: session.user.id,
-        sourceId: { in: selectedSourceIds },
-      },
-      orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
-    }),
-  ]);
+  let selectedSources;
+  let selectedChunks;
+  let effectiveSelectedSourceIds = selectedSourceIds;
+  if (selectedSourceIds.length === 0) {
+    const bpWithTopic = blueprint as LessonBlueprint & { topicPrompt?: string };
+    const topicPrompt = bpWithTopic.topicPrompt?.trim() || notebook.title;
+    const syn = createGeneralTopicSyntheticSources({
+      userId: session.user.id,
+      notebookId: notebook.id,
+      topicPrompt,
+      focusInstructions: notebook.customFocusPrompt,
+    });
+    selectedSources = syn.sources;
+    selectedChunks = syn.chunks;
+    effectiveSelectedSourceIds = syn.selectedSourceIds;
+  } else {
+    [selectedSources, selectedChunks] = await Promise.all([
+      db.notebookSource.findMany({
+        where: {
+          notebookId: notebook.id,
+          userId: session.user.id,
+          id: { in: selectedSourceIds },
+          deletedAt: null,
+        },
+        select: {
+          id: true,
+          notebookId: true,
+          userId: true,
+          displayName: true,
+          extractionStatus: true,
+          extractedCharCount: true,
+        },
+      }),
+      db.notebookSourceChunk.findMany({
+        where: {
+          notebookId: notebook.id,
+          userId: session.user.id,
+          sourceId: { in: selectedSourceIds },
+        },
+        orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
+      }),
+    ]);
+  }
 
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(52_000)]);
   try {
@@ -184,7 +202,7 @@ export async function POST(request: NextRequest, context: Context) {
       notebookId: notebook.id,
       allSources: selectedSources,
       allChunks: selectedChunks,
-      selectedSourceIds,
+      selectedSourceIds: effectiveSelectedSourceIds,
       userGoal: notebook.userGoal,
       familiarityLevel: notebook.familiarityLevel,
       customFocusPrompt: notebook.customFocusPrompt,

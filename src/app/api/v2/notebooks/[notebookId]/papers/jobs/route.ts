@@ -9,7 +9,7 @@ import {
   notebookJsonError,
   requireNotebookSession,
 } from "@/lib/notebooks/auth";
-import { SourceSelectionError } from "@/lib/notebooks/source-selection";
+import { createGeneralTopicSyntheticSources, SourceSelectionError } from "@/lib/notebooks/source-selection";
 import {
   buildPaperBlueprint,
   createPaperJobRequestSchema,
@@ -110,6 +110,7 @@ export async function POST(request: NextRequest, context: Context) {
   }
 
   const input = parsed.data;
+  const isTopicOnly = input.selectedSourceIds.length === 0 && Boolean(input.topicPrompt?.trim());
   let blueprint;
   try {
     blueprint = buildPaperBlueprint({
@@ -120,6 +121,7 @@ export async function POST(request: NextRequest, context: Context) {
       questionTypes: input.questionTypes,
       focusInstructions: input.focusInstructions,
       title: input.title,
+      topicPrompt: isTopicOnly ? input.topicPrompt?.trim() : undefined,
     });
   } catch (err) {
     if (err instanceof PaperBlueprintError) {
@@ -128,28 +130,44 @@ export async function POST(request: NextRequest, context: Context) {
     return notebookJsonError("BLUEPRINT_FAILED", "Could not build exam blueprint.", 400);
   }
 
-  // Stage 1 — Hard server boundary over ONLY selectedSourceIds
-  const [allSources, selectedChunks] = await Promise.all([
-    db.notebookSource.findMany({
-      where: { notebookId: notebook.id, userId: session.user.id, deletedAt: null },
-      select: {
-        id: true,
-        notebookId: true,
-        userId: true,
-        displayName: true,
-        extractionStatus: true,
-        extractedCharCount: true,
-      },
-    }),
-    db.notebookSourceChunk.findMany({
-      where: {
-        notebookId: notebook.id,
-        userId: session.user.id,
-        sourceId: { in: input.selectedSourceIds },
-      },
-      orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
-    }),
-  ]);
+  // Stage 1 — Hard server boundary over ONLY selectedSourceIds (or explicit topicPrompt when 0 PDFs)
+  let allSources;
+  let selectedChunks;
+  let effectiveSelectedSourceIds: string[];
+  if (isTopicOnly) {
+    const syn = createGeneralTopicSyntheticSources({
+      userId: session.user.id,
+      notebookId: notebook.id,
+      topicPrompt: input.topicPrompt!.trim(),
+      focusInstructions: input.focusInstructions,
+    });
+    allSources = syn.sources;
+    selectedChunks = syn.chunks;
+    effectiveSelectedSourceIds = syn.selectedSourceIds;
+  } else {
+    [allSources, selectedChunks] = await Promise.all([
+      db.notebookSource.findMany({
+        where: { notebookId: notebook.id, userId: session.user.id, deletedAt: null },
+        select: {
+          id: true,
+          notebookId: true,
+          userId: true,
+          displayName: true,
+          extractionStatus: true,
+          extractedCharCount: true,
+        },
+      }),
+      db.notebookSourceChunk.findMany({
+        where: {
+          notebookId: notebook.id,
+          userId: session.user.id,
+          sourceId: { in: input.selectedSourceIds },
+        },
+        orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
+      }),
+    ]);
+    effectiveSelectedSourceIds = input.selectedSourceIds;
+  }
 
   let bundle;
   try {
@@ -158,7 +176,7 @@ export async function POST(request: NextRequest, context: Context) {
       notebookId: notebook.id,
       allSources,
       allChunks: selectedChunks,
-      selectedSourceIds: input.selectedSourceIds,
+      selectedSourceIds: effectiveSelectedSourceIds,
       query: input.focusInstructions,
     });
   } catch (err) {
@@ -175,10 +193,12 @@ export async function POST(request: NextRequest, context: Context) {
       status: "ALLOCATING_BLUEPRINT",
       stageIndex: 2,
       totalStages: 5,
-      stageLabel: `Read ${bundle.selectedSources.length} PDF(s). Allocating ${blueprint.totalMarks} marks across topics...`,
+      stageLabel: isTopicOnly
+        ? `Preparing topic "${input.topicPrompt!.trim()}". Allocating ${blueprint.totalMarks} marks...`
+        : `Read ${bundle.selectedSources.length} PDF(s). Allocating ${blueprint.totalMarks} marks across topics...`,
       progressFraction: 0.14,
       configJson: blueprint as unknown as Prisma.InputJsonValue,
-      selectedSourceIdsJson: bundle.selectedSources.map((s) => s.id) as unknown as Prisma.InputJsonValue,
+      selectedSourceIdsJson: (isTopicOnly ? [] : bundle.selectedSources.map((s) => s.id)) as unknown as Prisma.InputJsonValue,
       draftSectionsJson: [] as unknown as Prisma.InputJsonValue,
       draftQuestionsJson: [] as unknown as Prisma.InputJsonValue,
       markingCursor: 0,

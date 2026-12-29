@@ -265,6 +265,61 @@ export function buildGroundedSourceBundle(params: {
   };
 }
 
+export const GENERAL_TOPIC_SOURCE_ID = "topic-general";
+
+/**
+ * Builds an explicit, opt-in synthetic source/chunk bundle when a student chooses
+ * **Topic-Only Mode** (`selectedSourceIds: []` + non-empty `topicPrompt`).
+ * Never used when the student has selected real PDF/media sources.
+ */
+export function createGeneralTopicSyntheticSources(params: {
+  userId: string;
+  notebookId: string;
+  topicPrompt: string;
+  focusInstructions?: string;
+}): {
+  sources: SelectableSource[];
+  chunks: SelectableChunk[];
+  selectedSourceIds: string[];
+} {
+  const cleanTopic = params.topicPrompt.trim().replace(/\s+/g, " ").slice(0, 240);
+  const displayName = `General Topic: ${cleanTopic}`;
+  const focus = (params.focusInstructions ?? "").trim().slice(0, 1_000);
+  const contentText = [
+    `TOPIC-ONLY STUDY BRIEF: ${cleanTopic}`,
+    focus ? `Student focus instructions: ${focus}` : null,
+    `This is an explicit general-topic request (not grounded in uploaded PDFs). Teach and assess "${cleanTopic}" thoroughly, accurately, and age-appropriately, covering core definitions, key principles, concrete examples, formulas/processes (in clean LaTeX where relevant), applications, and common exam misconceptions.`,
+    `When required to emit citation objects, cite {"sourceName":"${displayName}","pages":[1]}.`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const sources: SelectableSource[] = [
+    {
+      id: GENERAL_TOPIC_SOURCE_ID,
+      notebookId: params.notebookId,
+      userId: params.userId,
+      displayName,
+      extractionStatus: "READY",
+      extractedCharCount: contentText.length,
+    },
+  ];
+  const chunks: SelectableChunk[] = [
+    {
+      id: `${GENERAL_TOPIC_SOURCE_ID}-c0`,
+      sourceId: GENERAL_TOPIC_SOURCE_ID,
+      notebookId: params.notebookId,
+      pageStart: 1,
+      pageEnd: 1,
+      heading: cleanTopic,
+      chunkIndex: 0,
+      contentText,
+      tokenEstimate: Math.max(120, Math.ceil(contentText.length / 4)),
+    },
+  ];
+  return { sources, chunks, selectedSourceIds: [GENERAL_TOPIC_SOURCE_ID] };
+}
+
 /**
  * Verifies every citation `{ sourceName, pages }` against actual selected sources and chunk page ranges.
  * Rejects hallucinated page numbers and any reference to an unselected source.

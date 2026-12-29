@@ -9,6 +9,7 @@ import {
 } from "@/lib/notebooks/auth";
 import { NotebookAiReliabilityError } from "@/lib/notebooks/ai-reliability";
 import { invokeNotebookServerModel } from "@/lib/notebooks/paper-invoker";
+import { createGeneralTopicSyntheticSources } from "@/lib/notebooks/source-selection";
 import type {
   DraftedQuestionStem,
   PaperBlueprint,
@@ -114,32 +115,46 @@ export async function POST(request: NextRequest, context: Context) {
     ? (job.selectedSourceIdsJson as string[]).filter((s) => typeof s === "string")
     : [];
 
-  const [selectedSources, selectedChunks] = await Promise.all([
-    db.notebookSource.findMany({
-      where: {
-        notebookId: notebook.id,
-        userId: session.user.id,
-        id: { in: selectedSourceIds },
-        deletedAt: null,
-      },
-      select: {
-        id: true,
-        notebookId: true,
-        userId: true,
-        displayName: true,
-        extractionStatus: true,
-        extractedCharCount: true,
-      },
-    }),
-    db.notebookSourceChunk.findMany({
-      where: {
-        notebookId: notebook.id,
-        userId: session.user.id,
-        sourceId: { in: selectedSourceIds },
-      },
-      orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
-    }),
-  ]);
+  let selectedSources;
+  let selectedChunks;
+  if (selectedSourceIds.length === 0) {
+    const topicPrompt = blueprint.topicPrompt?.trim() || notebook.title;
+    const syn = createGeneralTopicSyntheticSources({
+      userId: session.user.id,
+      notebookId: notebook.id,
+      topicPrompt,
+      focusInstructions: blueprint.focusInstructions,
+    });
+    selectedSources = syn.sources;
+    selectedChunks = syn.chunks;
+  } else {
+    [selectedSources, selectedChunks] = await Promise.all([
+      db.notebookSource.findMany({
+        where: {
+          notebookId: notebook.id,
+          userId: session.user.id,
+          id: { in: selectedSourceIds },
+          deletedAt: null,
+        },
+        select: {
+          id: true,
+          notebookId: true,
+          userId: true,
+          displayName: true,
+          extractionStatus: true,
+          extractedCharCount: true,
+        },
+      }),
+      db.notebookSourceChunk.findMany({
+        where: {
+          notebookId: notebook.id,
+          userId: session.user.id,
+          sourceId: { in: selectedSourceIds },
+        },
+        orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
+      }),
+    ]);
+  }
 
   if (selectedSources.length === 0 || selectedChunks.length === 0) {
     const failed = await db.notebookPaperJob.update({

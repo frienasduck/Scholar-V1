@@ -28,6 +28,7 @@ export type ScholarGroqRequest = {
   maxTokens?: number;
   signal?: AbortSignal;
   jsonSchema?: Record<string, unknown>;
+  jsonObject?: boolean;
   singleAttempt?: boolean;
 };
 
@@ -141,7 +142,7 @@ async function complete(request: ScholarGroqRequest, json: boolean): Promise<str
 }
 
 export async function generateScholarGroqText(request: ScholarGroqRequest): Promise<string> {
-  return complete(request, false);
+  return complete(request, Boolean(request.jsonObject));
 }
 
 export async function generateScholarGroqJSON(request: ScholarGroqRequest): Promise<unknown> {

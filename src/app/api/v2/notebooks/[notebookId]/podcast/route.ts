@@ -12,7 +12,7 @@ import {
   requireNotebookSession,
 } from "@/lib/notebooks/auth";
 import { NotebookAiReliabilityError } from "@/lib/notebooks/ai-reliability";
-import { SourceSelectionError } from "@/lib/notebooks/source-selection";
+import { createGeneralTopicSyntheticSources, SourceSelectionError } from "@/lib/notebooks/source-selection";
 import { podcastGenerateRequestSchema } from "@/lib/notebooks/podcast-contracts";
 import { runGeneratePodcastScript } from "@/lib/notebooks/podcast-pipeline";
 
@@ -54,27 +54,45 @@ export async function POST(request: NextRequest, context: Context) {
   }
 
   const input = parsed.data;
-  const allSources = await db.notebookSource.findMany({
-    where: { notebookId: notebook.id, userId: session.user.id, deletedAt: null },
-    select: {
-      id: true,
-      notebookId: true,
-      userId: true,
-      displayName: true,
-      extractionStatus: true,
-      extractedCharCount: true,
-    },
-  });
+  const isTopicOnly = input.selectedSourceIds.length === 0 && Boolean(input.topicPrompt?.trim());
+  const focusPrompt = input.focusInstructions || notebook.customFocusPrompt;
 
-  // Hard server-side filter: load chunks ONLY for selectedSourceIds.
-  const selectedChunks = await db.notebookSourceChunk.findMany({
-    where: {
-      notebookId: notebook.id,
+  let allSources;
+  let selectedChunks;
+  let effectiveSelectedSourceIds: string[];
+  if (isTopicOnly) {
+    const syn = createGeneralTopicSyntheticSources({
       userId: session.user.id,
-      sourceId: { in: input.selectedSourceIds },
-    },
-    orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
-  });
+      notebookId: notebook.id,
+      topicPrompt: input.topicPrompt!.trim(),
+      focusInstructions: focusPrompt,
+    });
+    allSources = syn.sources;
+    selectedChunks = syn.chunks;
+    effectiveSelectedSourceIds = syn.selectedSourceIds;
+  } else {
+    allSources = await db.notebookSource.findMany({
+      where: { notebookId: notebook.id, userId: session.user.id, deletedAt: null },
+      select: {
+        id: true,
+        notebookId: true,
+        userId: true,
+        displayName: true,
+        extractionStatus: true,
+        extractedCharCount: true,
+      },
+    });
+    // Hard server-side filter: load chunks ONLY for selectedSourceIds.
+    selectedChunks = await db.notebookSourceChunk.findMany({
+      where: {
+        notebookId: notebook.id,
+        userId: session.user.id,
+        sourceId: { in: input.selectedSourceIds },
+      },
+      orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
+    });
+    effectiveSelectedSourceIds = input.selectedSourceIds;
+  }
 
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(55_000)]);
   const invokeModel = async (
@@ -87,7 +105,8 @@ export async function POST(request: NextRequest, context: Context) {
         messages: msgs,
         model: candidate.model,
         temperature: 0.4,
-        maxTokens: 4_000,
+        maxTokens: 6_500,
+        jsonObject: true,
         signal: sig,
         singleAttempt: true,
       });
@@ -102,7 +121,7 @@ export async function POST(request: NextRequest, context: Context) {
       platformPremium: false,
       messages: msgs,
       temperature: 0.4,
-      maxTokens: 4_000,
+      maxTokens: 6_500,
       signal: sig,
       onDelta: (delta) => {
         collected += delta;
@@ -118,14 +137,17 @@ export async function POST(request: NextRequest, context: Context) {
       notebookTitle: notebook.title,
       allSources,
       allChunks: selectedChunks,
-      selectedSourceIds: input.selectedSourceIds,
+      selectedSourceIds: effectiveSelectedSourceIds,
       style: input.style,
       userGoal: notebook.userGoal,
       familiarityLevel: notebook.familiarityLevel,
-      focusInstructions: input.focusInstructions || notebook.customFocusPrompt,
+      focusInstructions: focusPrompt,
       invokeModel,
       signal,
     });
+    if (isTopicOnly) {
+      result.artifact.sourceIdsUsed = [];
+    }
 
     const artifact = await db.notebookGeneratedArtifact.create({
       data: {

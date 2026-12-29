@@ -360,12 +360,17 @@ export const createLessonJobRequestSchema = z
   .object({
     selectedSourceIds: z
       .array(z.string().trim().min(1).max(120))
-      .min(1)
-      .max(MAX_PDFS_PER_NOTEBOOK),
+      .max(MAX_PDFS_PER_NOTEBOOK)
+      .default([]),
+    topicPrompt: z.string().trim().max(400).optional(),
     focusInstructions: z.string().trim().max(1_500).default(""),
     regenerate: z.boolean().default(false),
   })
-  .strict();
+  .strict()
+  .refine(
+    (d) => d.selectedSourceIds.length > 0 || Boolean(d.topicPrompt?.trim()),
+    { message: "Select at least 1 source or provide a topic." },
+  );
 
 export const stepLessonJobRequestSchema = z
   .object({

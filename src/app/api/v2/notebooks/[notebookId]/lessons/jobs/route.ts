@@ -11,7 +11,7 @@ import {
 } from "@/lib/notebooks/auth";
 import { AIProviderError } from "@/lib/ai/errors";
 import { NotebookAiReliabilityError } from "@/lib/notebooks/ai-reliability";
-import { SourceSelectionError } from "@/lib/notebooks/source-selection";
+import { createGeneralTopicSyntheticSources, SourceSelectionError } from "@/lib/notebooks/source-selection";
 import { invokeNotebookServerModel } from "@/lib/notebooks/paper-invoker";
 import {
   createLessonJobRequestSchema,
@@ -93,27 +93,46 @@ export async function POST(request: NextRequest, context: Context) {
   }
 
   const input = parsed.data;
-  const [allSources, selectedChunks] = await Promise.all([
-    db.notebookSource.findMany({
-      where: { notebookId: notebook.id, userId: session.user.id, deletedAt: null },
-      select: {
-        id: true,
-        notebookId: true,
-        userId: true,
-        displayName: true,
-        extractionStatus: true,
-        extractedCharCount: true,
-      },
-    }),
-    db.notebookSourceChunk.findMany({
-      where: {
-        notebookId: notebook.id,
-        userId: session.user.id,
-        sourceId: { in: input.selectedSourceIds },
-      },
-      orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
-    }),
-  ]);
+  const isTopicOnly = input.selectedSourceIds.length === 0 && Boolean(input.topicPrompt?.trim());
+  const focusPrompt = input.focusInstructions || notebook.customFocusPrompt;
+
+  let allSources;
+  let selectedChunks;
+  let effectiveSelectedSourceIds: string[];
+  if (isTopicOnly) {
+    const syn = createGeneralTopicSyntheticSources({
+      userId: session.user.id,
+      notebookId: notebook.id,
+      topicPrompt: input.topicPrompt!.trim(),
+      focusInstructions: focusPrompt,
+    });
+    allSources = syn.sources;
+    selectedChunks = syn.chunks;
+    effectiveSelectedSourceIds = syn.selectedSourceIds;
+  } else {
+    [allSources, selectedChunks] = await Promise.all([
+      db.notebookSource.findMany({
+        where: { notebookId: notebook.id, userId: session.user.id, deletedAt: null },
+        select: {
+          id: true,
+          notebookId: true,
+          userId: true,
+          displayName: true,
+          extractionStatus: true,
+          extractedCharCount: true,
+        },
+      }),
+      db.notebookSourceChunk.findMany({
+        where: {
+          notebookId: notebook.id,
+          userId: session.user.id,
+          sourceId: { in: input.selectedSourceIds },
+        },
+        orderBy: [{ sourceId: "asc" }, { chunkIndex: "asc" }],
+      }),
+    ]);
+    effectiveSelectedSourceIds = input.selectedSourceIds;
+  }
 
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(52_000)]);
   try {
@@ -127,8 +146,8 @@ export async function POST(request: NextRequest, context: Context) {
       notebookId: notebook.id,
       allSources,
       allChunks: selectedChunks,
-      selectedSourceIds: input.selectedSourceIds,
-      focusInstructions: input.focusInstructions || notebook.customFocusPrompt,
+      selectedSourceIds: effectiveSelectedSourceIds,
+      focusInstructions: focusPrompt,
       invokeModel: invokeNotebookServerModel,
       signal,
     });
@@ -154,14 +173,17 @@ export async function POST(request: NextRequest, context: Context) {
     }));
 
     const nowMs = Date.now();
+    const storedBlueprint = isTopicOnly
+      ? { ...blueprint, topicPrompt: input.topicPrompt!.trim() }
+      : blueprint;
     const payload: InteractiveLessonArtifact = {
       lessonVersion,
       title: blueprint.title,
       iconKey: blueprint.iconKey,
       overview: blueprint.overview,
-      sourceIdsUsed: selectedSources.map((s) => s.id),
+      sourceIdsUsed: isTopicOnly ? [] : selectedSources.map((s) => s.id),
       selectedSourceNames: selectedSources.map((s) => s.displayName),
-      generalTopicNotFromSources: false,
+      generalTopicNotFromSources: isTopicOnly,
       userGoal: notebook.userGoal,
       familiarityLevel: notebook.familiarityLevel,
       modules,
@@ -189,7 +211,7 @@ export async function POST(request: NextRequest, context: Context) {
         stageLabel: `Module 1 ready! Writing remaining ${modules.length - readyCount} module(s)...`,
         progressFraction: readyCount / Math.max(1, modules.length),
         selectedSourceIdsJson: payload.sourceIdsUsed as unknown as Prisma.InputJsonValue,
-        blueprintJson: blueprint as unknown as Prisma.InputJsonValue,
+        blueprintJson: storedBlueprint as unknown as Prisma.InputJsonValue,
         modulesJson: modules as unknown as Prisma.InputJsonValue,
         moduleStatesJson: moduleStates as unknown as Prisma.InputJsonValue,
         artifactId: artifact.id,

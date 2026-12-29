@@ -61,6 +61,7 @@ export interface PaperBlueprint {
   questionTypes: PaperQuestionType[];
   sections: PaperSectionBlueprint[];
   totalQuestions: number;
+  topicPrompt?: string;
 }
 
 export const PAPER_PRESET_SPECS: Record<
@@ -220,8 +221,9 @@ export const createPaperJobRequestSchema = z
   .object({
     selectedSourceIds: z
       .array(z.string().trim().min(1).max(120))
-      .min(1)
-      .max(MAX_PDFS_PER_NOTEBOOK),
+      .max(MAX_PDFS_PER_NOTEBOOK)
+      .default([]),
+    topicPrompt: z.string().trim().max(400).optional(),
     presetId: z.enum(PAPER_PRESET_IDS).default("QUICK_20"),
     difficulty: z.enum(PAPER_DIFFICULTIES).default("STANDARD"),
     totalMarks: z.number().int().min(10).max(100).optional(),
@@ -230,7 +232,11 @@ export const createPaperJobRequestSchema = z
     focusInstructions: z.string().trim().max(1_500).default(""),
     title: z.string().trim().max(160).optional(),
   })
-  .strict();
+  .strict()
+  .refine(
+    (d) => d.selectedSourceIds.length > 0 || Boolean(d.topicPrompt?.trim()),
+    { message: "Select at least 1 source or provide a topic." },
+  );
 
 export type CreatePaperJobRequest = z.infer<typeof createPaperJobRequestSchema>;
 
@@ -332,9 +338,11 @@ export function buildPaperBlueprint(input: {
   questionTypes?: PaperQuestionType[];
   focusInstructions?: string;
   title?: string;
+  topicPrompt?: string;
 }): PaperBlueprint {
   const difficulty = input.difficulty ?? "STANDARD";
   const focusInstructions = (input.focusInstructions ?? "").trim();
+  const topicPrompt = (input.topicPrompt ?? "").trim() || undefined;
 
   if (input.presetId !== "CUSTOM") {
     const spec = PAPER_PRESET_SPECS[input.presetId];
@@ -360,7 +368,7 @@ export function buildPaperBlueprint(input: {
     const allTypes = [...new Set(sections.flatMap((s) => s.allowedTypes))];
     return {
       presetId: input.presetId,
-      title: input.title?.trim() || `${spec.label} (${spec.totalMarks} Marks)`,
+      title: input.title?.trim() || (topicPrompt ? `${topicPrompt} — ${spec.label}` : `${spec.label} (${spec.totalMarks} Marks)`),
       totalMarks: spec.totalMarks,
       timeMinutes: spec.timeMinutes,
       difficulty,
@@ -368,6 +376,7 @@ export function buildPaperBlueprint(input: {
       questionTypes: allTypes,
       sections,
       totalQuestions,
+      ...(topicPrompt ? { topicPrompt } : {}),
     };
   }
 
@@ -520,7 +529,7 @@ export function buildPaperBlueprint(input: {
   const timeMinutes = input.timeMinutes ?? Math.min(240, Math.max(15, Math.round(totalMarks * 1.5)));
   return {
     presetId: "CUSTOM",
-    title: input.title?.trim() || `Custom Exam Paper (${totalMarks} Marks)`,
+    title: input.title?.trim() || (topicPrompt ? `${topicPrompt} — Custom (${totalMarks}M)` : `Custom Exam Paper (${totalMarks} Marks)`),
     totalMarks,
     timeMinutes,
     difficulty,
@@ -528,5 +537,6 @@ export function buildPaperBlueprint(input: {
     questionTypes: enabledTypes,
     sections,
     totalQuestions: sections.reduce((sum, s) => sum + s.questionCount, 0),
+    ...(topicPrompt ? { topicPrompt } : {}),
   };
 }

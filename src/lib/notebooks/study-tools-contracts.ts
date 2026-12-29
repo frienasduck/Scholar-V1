@@ -175,10 +175,15 @@ export type StudyNotesArtifact = z.infer<typeof studyNotesArtifactSchema>;
 
 export const notesGenerateRequestSchema = z
   .object({
-    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).min(1).max(MAX_PDFS_PER_NOTEBOOK),
+    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).max(MAX_PDFS_PER_NOTEBOOK).default([]),
+    topicPrompt: z.string().trim().max(400).optional(),
     focusInstructions: z.string().trim().max(1_500).default(""),
   })
-  .strict();
+  .strict()
+  .refine(
+    (d) => d.selectedSourceIds.length > 0 || Boolean(d.topicPrompt?.trim()),
+    { message: "Select at least 1 source or provide a topic." },
+  );
 
 // -------------------- QUIZ TOPICS & QUESTIONS --------------------
 
@@ -271,14 +276,19 @@ export type QuizSetArtifact = z.infer<typeof quizSetArtifactSchema>;
 
 export const quizGenerateRequestSchema = z
   .object({
-    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).min(1).max(MAX_PDFS_PER_NOTEBOOK),
+    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).max(MAX_PDFS_PER_NOTEBOOK).default([]),
+    topicPrompt: z.string().trim().max(400).optional(),
     mode: z.enum(["TOPICS", "QUESTIONS"]),
     topicId: z.string().trim().max(80).optional(),
     topicTitle: z.string().trim().max(140).optional(),
     questionCount: z.number().int().min(5).max(15).default(8),
     focusInstructions: z.string().trim().max(1_500).default(""),
   })
-  .strict();
+  .strict()
+  .refine(
+    (d) => d.selectedSourceIds.length > 0 || Boolean(d.topicPrompt?.trim()),
+    { message: "Select at least 1 source or provide a topic." },
+  );
 
 // -------------------- FLASHCARDS --------------------
 
@@ -330,13 +340,18 @@ export type FlashcardDeckArtifact = z.infer<typeof flashcardDeckArtifactSchema>;
 
 export const flashcardsGenerateRequestSchema = z
   .object({
-    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).min(1).max(MAX_PDFS_PER_NOTEBOOK),
+    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).max(MAX_PDFS_PER_NOTEBOOK).default([]),
+    topicPrompt: z.string().trim().max(400).optional(),
     requestedCount: z
       .union([z.literal(10), z.literal(20), z.literal(30), z.literal(50)])
       .default(20),
     specialInstructions: z.string().trim().max(1_000).default(""),
   })
-  .strict();
+  .strict()
+  .refine(
+    (d) => d.selectedSourceIds.length > 0 || Boolean(d.topicPrompt?.trim()),
+    { message: "Select at least 1 source or provide a topic." },
+  );
 
 // -------------------- PURE HELPERS --------------------
 

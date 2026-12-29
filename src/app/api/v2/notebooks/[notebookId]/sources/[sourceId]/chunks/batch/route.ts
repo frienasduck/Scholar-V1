@@ -60,106 +60,112 @@ export async function POST(request: NextRequest, context: Context) {
   ackSet.add(batch.batchIndex);
   const nextAck = [...ackSet].sort((a, b) => a - b);
 
-  const result = await db.$transaction(async (tx) => {
-    for (const chunk of batch.chunks) {
-      const tokenEstimate = chunk.tokenEstimate ?? estimateTokens(chunk.contentText);
-      await tx.notebookSourceChunk.upsert({
-        where: {
-          sourceId_chunkIndex: {
-            sourceId: source.id,
-            chunkIndex: chunk.chunkIndex,
-          },
-        },
-        create: {
-          ...(chunk.id ? { id: chunk.id } : {}),
-          sourceId: source.id,
-          notebookId: source.notebookId,
-          userId: session.user.id,
-          pageStart: chunk.pageStart,
-          pageEnd: chunk.pageEnd,
-          heading: chunk.heading,
-          chunkIndex: chunk.chunkIndex,
-          contentText: chunk.contentText,
-          tokenEstimate,
-        },
-        update: {
-          pageStart: chunk.pageStart,
-          pageEnd: chunk.pageEnd,
-          heading: chunk.heading,
-          contentText: chunk.contentText,
-          tokenEstimate,
-        },
-      });
-    }
+  let result;
+  try {
+    result = await db.$transaction(
+      async (tx) => {
+        const chunkIndices = batch.chunks.map((c) => c.chunkIndex);
+        if (chunkIndices.length > 0) {
+          await tx.notebookSourceChunk.deleteMany({
+            where: {
+              sourceId: source.id,
+              userId: session.user.id,
+              chunkIndex: { in: chunkIndices },
+            },
+          });
+        }
+        if (batch.chunks.length > 0) {
+          await tx.notebookSourceChunk.createMany({
+            data: batch.chunks.map((chunk) => ({
+              ...(chunk.id ? { id: chunk.id } : {}),
+              sourceId: source.id,
+              notebookId: source.notebookId,
+              userId: session.user.id,
+              pageStart: chunk.pageStart,
+              pageEnd: chunk.pageEnd,
+              heading: chunk.heading,
+              chunkIndex: chunk.chunkIndex,
+              contentText: chunk.contentText,
+              tokenEstimate: chunk.tokenEstimate ?? estimateTokens(chunk.contentText),
+            })),
+            skipDuplicates: true,
+          });
+        }
 
-    const totalChunks = await tx.notebookSourceChunk.count({
-      where: { sourceId: source.id, userId: session.user.id },
-    });
-
-    const effectivePageCount = batch.pageCount ?? source.pageCount;
-    const effectiveChars: number =
-      batch.extractedCharCount ??
-      (await tx.notebookSourceChunk
-        .findMany({
+        const totalChunks = await tx.notebookSourceChunk.count({
           where: { sourceId: source.id, userId: session.user.id },
-          select: { contentText: true },
-        })
-        .then((rows) => rows.reduce((sum: number, r) => sum + r.contentText.replace(/\s+/g, "").length, 0)));
+        });
 
-    const isFinal = batch.finalize || nextAck.length >= batch.totalBatches;
-    let nextStatus = "UPLOADING";
-    let errorMessage: string | null = null;
+        const effectivePageCount = batch.pageCount ?? source.pageCount;
+        const effectiveChars: number =
+          batch.extractedCharCount ??
+          (await tx.notebookSourceChunk
+            .findMany({
+              where: { sourceId: source.id, userId: session.user.id },
+              select: { contentText: true },
+            })
+            .then((rows) => rows.reduce((sum: number, r) => sum + r.contentText.replace(/\s+/g, "").length, 0)));
 
-    if (isFinal) {
-      const resolved = resolveFinalChunkBatchStatus({
-        sourceType: source.type,
-        effectiveChars,
-        effectivePageCount,
-        totalChunks,
-        scannedLowText: batch.scannedLowText,
-      });
-      nextStatus = resolved.status;
-      errorMessage = resolved.errorMessage;
-    }
+        const isFinal = batch.finalize || nextAck.length >= batch.totalBatches;
+        let nextStatus = "UPLOADING";
+        let errorMessage: string | null = null;
 
-    const updatedSource = await tx.notebookSource.update({
-      where: { id: source.id },
-      data: {
-        pageCount: effectivePageCount,
-        extractedCharCount: effectiveChars,
-        extractionStatus: nextStatus,
-        errorMessage,
-        ...(batch.summarySnippet ? { summarySnippet: batch.summarySnippet } : {}),
-        updatedAtMs: BigInt(Date.now()),
-        revision: { increment: 1 },
+        if (isFinal) {
+          const resolved = resolveFinalChunkBatchStatus({
+            sourceType: source.type,
+            effectiveChars,
+            effectivePageCount,
+            totalChunks,
+            scannedLowText: batch.scannedLowText,
+          });
+          nextStatus = resolved.status;
+          errorMessage = resolved.errorMessage;
+        }
+
+        const updatedSource = await tx.notebookSource.update({
+          where: { id: source.id },
+          data: {
+            pageCount: effectivePageCount,
+            extractedCharCount: effectiveChars,
+            extractionStatus: nextStatus,
+            errorMessage,
+            ...(batch.summarySnippet ? { summarySnippet: batch.summarySnippet } : {}),
+            updatedAtMs: BigInt(Date.now()),
+            revision: { increment: 1 },
+          },
+        });
+
+        const updatedJob = await tx.notebookIngestionJob.upsert({
+          where: { sourceId: source.id },
+          create: {
+            sourceId: source.id,
+            notebookId: source.notebookId,
+            userId: session.user.id,
+            totalBatches: batch.totalBatches,
+            receivedBatches: nextAck.length,
+            acknowledgedBatches: nextAck,
+            receivedChunks: totalChunks,
+            status: nextStatus,
+            errorMessage,
+          },
+          update: {
+            totalBatches: batch.totalBatches,
+            receivedBatches: nextAck.length,
+            acknowledgedBatches: nextAck,
+            receivedChunks: totalChunks,
+            status: nextStatus,
+            errorMessage,
+          },
+        });
+
+        return { updatedSource, updatedJob };
       },
-    });
-
-    const updatedJob = await tx.notebookIngestionJob.upsert({
-      where: { sourceId: source.id },
-      create: {
-        sourceId: source.id,
-        notebookId: source.notebookId,
-        userId: session.user.id,
-        totalBatches: batch.totalBatches,
-        receivedBatches: nextAck.length,
-        acknowledgedBatches: nextAck,
-        receivedChunks: totalChunks,
-        status: nextStatus,
-        errorMessage,
-      },
-      update: {
-        totalBatches: batch.totalBatches,
-        receivedBatches: nextAck.length,
-        acknowledgedBatches: nextAck,
-        receivedChunks: totalChunks,
-        status: nextStatus,
-        errorMessage,
-      },
-    });
-
-    return { updatedSource, updatedJob };
-  });
+      { maxWait: 10_000, timeout: 25_000 },
+    );
+  } catch (err) {
+    console.error("[Notebooks chunk batch error]", err instanceof Error ? err.message : String(err));
+    return notebookJsonError("CHUNK_BATCH_FAILED", "Could not save extracted PDF chunks. Please retry.", 500);
+  }
 
   return NextResponse.json(
     {

@@ -84,8 +84,10 @@ function retryAfterFromError(err: unknown): number | undefined {
   return undefined;
 }
 
-function isRetryableProviderStatus(status: number): boolean {
-  return status === 429 || status === 502 || status === 503 || status === 504;
+function isRetryableProviderError(err: unknown): boolean {
+  const status = statusFromError(err);
+  if (status === 429 || status === 502 || status === 503 || status === 504) return true;
+  return err instanceof AIProviderError && err.code === "AI_OUTPUT_TRUNCATED";
 }
 
 async function invokeWithFallback(params: {
@@ -115,7 +117,7 @@ async function invokeWithFallback(params: {
       if (params.signal.aborted) {
         throw new NotebookAiReliabilityError("AI_TIMEOUT", "The AI request timed out or was cancelled.", 504);
       }
-      if (!isRetryableProviderStatus(status)) {
+      if (!isRetryableProviderError(err)) {
         throw err;
       }
       providerHealthTracker.recordFailure(candidate.provider, {

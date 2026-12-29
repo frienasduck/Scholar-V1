@@ -56,11 +56,16 @@ export type PodcastScriptArtifact = z.infer<typeof podcastScriptArtifactSchema>;
 
 export const podcastGenerateRequestSchema = z
   .object({
-    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).min(1).max(MAX_PDFS_PER_NOTEBOOK),
+    selectedSourceIds: z.array(z.string().trim().min(1).max(120)).max(MAX_PDFS_PER_NOTEBOOK).default([]),
+    topicPrompt: z.string().trim().max(400).optional(),
     style: z.enum(PODCAST_STYLES).default("TWO_HOSTS"),
     focusInstructions: z.string().trim().max(1_500).default(""),
   })
-  .strict();
+  .strict()
+  .refine(
+    (d) => d.selectedSourceIds.length > 0 || Boolean(d.topicPrompt?.trim()),
+    { message: "Select at least 1 source or provide a topic." },
+  );
 
 /**
  * Strips raw Markdown/LaTeX syntax so Android TextToSpeech reads conversational prose cleanly.
