@@ -26,6 +26,11 @@ import {
   tryAcquireLamStreamSlot,
 } from "@/lib/ai/provider-registry";
 import { isPluginPlus, pluginPlusRequirement } from "@/lib/lam/plugin-prompts";
+import {
+  buildReferencedSourcesSystemBlock,
+  lamReferencedSourcesSchema,
+  uniqueReferencedSourceLabels,
+} from "@/lib/lam/referenced-sources";
 import { enforceRateLimit, RateLimitError } from "@/lib/security/rate-limit";
 
 export const runtime = "nodejs";
@@ -51,6 +56,7 @@ const schema = z.object({
   responseDetail: z.enum(["quick", "balanced", "detailed", "step-by-step"]).optional(),
   routingMode: z.enum(["auto", "flash", "think", "vision"]).optional(),
   pluginId: z.string().trim().max(64).optional(),
+  referencedSources: lamReferencedSourcesSchema.optional(),
   reminderSummary: z.string().trim().max(2_000).optional(),
   liveTutor: z.object({
     sessionId: z.string().trim().min(8).max(100),
@@ -97,7 +103,9 @@ export async function POST(request: NextRequest) {
   const platformPremium = entitlements.plan !== "FREE";
 
   const detectedPluginId = input.pluginId?.trim().toLowerCase()
-    || /^@([a-z0-9-]{2,50})\b/i.exec(input.message.trim())?.[1]?.toLowerCase()
+    || (!input.referencedSources
+      ? /^@([a-z0-9-]{2,50})\b/i.exec(input.message.trim())?.[1]?.toLowerCase()
+      : undefined)
     || undefined;
   if (detectedPluginId) {
     const plusCap = pluginPlusRequirement(detectedPluginId);
@@ -160,7 +168,10 @@ export async function POST(request: NextRequest) {
     uploadedResourceId = ebook.resource?.id;
   }
   const retrieved = [context.ebookTitle, context.chapterTitle, context.sourcePageNumber ? `page ${context.sourcePageNumber}` : "", context.activeFileName ? `Active uploaded file: ${context.activeFileName}` : "", context.selectedText ? `Selected material:\n${context.selectedText}` : "", context.visibleText ? `Visible or extracted text:\n${context.visibleText}` : ""].filter(Boolean).join(" · ");
-  const shouldRetrieveResources = Boolean(uploadedResourceId || context.subjectTitle || context.chapterTitle);
+  const referencedBlock = input.referencedSources
+    ? buildReferencedSourcesSystemBlock(input.referencedSources)
+    : "";
+  const shouldRetrieveResources = !input.referencedSources && Boolean(uploadedResourceId || context.subjectTitle || context.chapterTitle);
   const [learningProfile, memoryContext, resourceSources] = await Promise.all([
     db.learningProfile.findUnique({ where: { userId: access.user.id }, select: { status: true, preferences: true } }).catch(() => null),
     input.liveTutor
@@ -181,7 +192,7 @@ export async function POST(request: NextRequest) {
   try { new Intl.DateTimeFormat("en-IN", { timeZone: timezone }); } catch { timezone = "Asia/Kolkata"; }
   const system = [
     `Current server time: ${new Date().toISOString()}. User timezone: ${timezone}. Local date/time: ${new Date().toLocaleString("en-IN", { timeZone: timezone, dateStyle: "full", timeStyle: "short" })}. Resolve relative dates against this time. Never claim a plan was saved unless Scholar confirms the action.`,
-    resourceSources.length ? retrievalPrompt(resourceSources) : "No indexed resource text matched. Distinguish general knowledge; do not invent Scholar source citations.",
+    referencedBlock || (resourceSources.length ? retrievalPrompt(resourceSources) : "No indexed resource text matched. Distinguish general knowledge; do not invent Scholar source citations."),
     uploadedResourceId ? "This is a private-book request. Answer only from the provided page text and cited excerpts. If unsupported or scanned, say 'I couldn't find that in this book.' Do not fill missing pages with general knowledge. Mention omitted pages when the retrieval budget does not cover the full requested range. General explanation requires an explicit follow-up and must be clearly labeled." : "",
     "You are LAM (Learning Assistant and Mentor), Scholar's calm personal learning assistant. You are an AI, not a human.",
     `Active profile: ${context.profileName}, CBSE Class ${context.scholarClass}. Profile ID: ${input.profileId}. Never mix content or identity from another class. If no chapter is selected or if the student's question is about general educational knowledge outside CBSE textbooks (e.g. dinosaurs, space, history), answer directly and accurately about their requested topic without forcing an unrelated CBSE chapter or curriculum citation.`,
@@ -274,7 +285,12 @@ export async function POST(request: NextRequest) {
         if (grounded.text.startsWith(full) && grounded.text.length > full.length) send({ type: "text-delta", value: grounded.text.slice(full.length) });
         for (const citation of grounded.citations) send({ type: "source", source: { label: `${citation.title} · ${citation.heading}${citation.page ? ` · page ${citation.page}` : ""}`, route: citation.url ?? context.currentRoute } });
         full = grounded.text;
-        if (retrieved) send({ type: "source", source: { label: [context.activeFileName ?? context.ebookTitle, context.chapterTitle, context.sourcePageNumber ? `Page ${context.sourcePageNumber}` : ""].filter(Boolean).join(" · "), route: context.currentRoute } });
+        if (input.referencedSources) {
+          for (const refSrc of uniqueReferencedSourceLabels(input.referencedSources)) {
+            send({ type: "source", source: { label: refSrc.label, route: context.currentRoute } });
+          }
+        }
+        if (retrieved && !input.referencedSources) send({ type: "source", source: { label: [context.activeFileName ?? context.ebookTitle, context.chapterTitle, context.sourcePageNumber ? `Page ${context.sourcePageNumber}` : ""].filter(Boolean).join(" · "), route: context.currentRoute } });
         if (input.liveTutor && full.trim()) {
           await db.liveTutorMessage.upsert({
             where: { id: `${input.liveTutor.turnId}:assistant` },
