@@ -32,9 +32,9 @@ export const NOTEBOOK_FAMILIARITY_LEVELS = [
 ] as const;
 export type NotebookFamiliarityLevel = (typeof NOTEBOOK_FAMILIARITY_LEVELS)[number];
 
-// YOUTUBE intentionally excluded from active API/UI until a permitted transcript pipeline exists.
 export const NOTEBOOK_SOURCE_TYPES = [
   "PDF",
+  "YOUTUBE",
   "AUDIO_RECORDING",
   "BLANK_NOTE",
 ] as const;
