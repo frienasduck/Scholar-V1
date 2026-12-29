@@ -52,6 +52,32 @@ export interface DeterministicAuditResult {
   failingQuestionNumbers: number[];
 }
 
+const coercedQuestionTypeSchema = z.preprocess(
+  (v) => (typeof v === "string" ? v.trim().toUpperCase().replace(/[\s-]+/g, "_") : v),
+  z.enum(PAPER_QUESTION_TYPES),
+);
+
+const coercedCorrectOptionSchema = z.preprocess((raw) => {
+  if (raw == null) return null;
+  if (typeof raw !== "string") return raw;
+  const t = raw.trim().toUpperCase();
+  if (!t || t === "NULL" || t === "NONE" || t === "N/A") return null;
+  const m = t.match(/^(?:OPTION\s+)?([A-D])(?:[).:\s]|$)/);
+  return m ? m[1] : t;
+}, z.enum(["A", "B", "C", "D"]).nullable().default(null));
+
+const coercedOptionsSchema = z
+  .array(z.string().trim().min(1).max(600))
+  .max(4)
+  .nullish()
+  .transform((v) => v ?? []);
+
+const coercedCitationsSchema = z
+  .array(notebookCitationSchema)
+  .max(8)
+  .nullish()
+  .transform((v) => v ?? []);
+
 const slotAllocationOutputSchema = z
   .object({
     allocations: z
@@ -62,7 +88,7 @@ const slotAllocationOutputSchema = z
             topic: z.string().trim().min(2).max(180),
             sourceName: z.string().trim().min(1).max(200),
             targetPages: z.array(z.number().int().min(1).max(2_000)).min(1).max(6),
-            type: z.enum(PAPER_QUESTION_TYPES).optional(),
+            type: coercedQuestionTypeSchema.optional(),
           }),
       )
       .min(1),
@@ -75,13 +101,18 @@ const draftSectionOutputSchema = z
         z
           .object({
             questionNumber: z.number().int().min(1).max(120),
-            type: z.enum(PAPER_QUESTION_TYPES),
+            type: coercedQuestionTypeSchema,
             marks: z.number().int().min(1).max(10),
             questionText: z.string().trim().min(8).max(4_000),
-            options: z.array(z.string().trim().min(1).max(600)).max(4).default([]),
-            correctOption: z.enum(["A", "B", "C", "D"]).nullable().default(null),
-            draftAnswerHint: z.string().trim().min(1).max(2_000),
-            citations: z.array(notebookCitationSchema).min(1).max(8),
+            options: coercedOptionsSchema,
+            correctOption: coercedCorrectOptionSchema,
+            draftAnswerHint: z
+              .string()
+              .trim()
+              .max(2_000)
+              .nullish()
+              .transform((v) => (v && v.length > 0 ? v : "Refer to standard concept and marking scheme.")),
+            citations: coercedCitationsSchema,
           }),
       )
       .min(1),
@@ -134,11 +165,11 @@ const regenerateOutputSchema = z
           .object({
             questionNumber: z.number().int().min(1).max(120),
             section: z.enum(PAPER_SECTIONS),
-            type: z.enum(PAPER_QUESTION_TYPES),
+            type: coercedQuestionTypeSchema,
             marks: z.number().int().min(1).max(10),
             questionText: z.string().trim().min(8).max(4_000),
-            options: z.array(z.string().trim().min(1).max(600)).max(4).default([]),
-            correctOption: z.enum(["A", "B", "C", "D"]).nullable().default(null),
+            options: coercedOptionsSchema,
+            correctOption: coercedCorrectOptionSchema,
             modelAnswer: z.string().trim().min(1).max(5_000),
             markingScheme: z
               .array(
@@ -151,7 +182,7 @@ const regenerateOutputSchema = z
               .min(1)
               .max(12),
             keyPoints: z.array(z.string().trim().min(1).max(300)).min(1).max(10),
-            citations: z.array(notebookCitationSchema).min(1).max(8),
+            citations: coercedCitationsSchema,
           }),
       )
       .min(1),
@@ -853,7 +884,12 @@ export async function runStage3DraftSectionBatch(params: {
       options: isObj ? q.options.slice(0, 4).map((o) => normalizePaperMath(o)) : [],
       correctOption: isObj ? q.correctOption : null,
       draftAnswerHint: normalizePaperMath(q.draftAnswerHint),
-      citations: q.citations,
+      citations:
+        q.citations.length > 0
+          ? q.citations
+          : isTopicOnly
+            ? [{ sourceName: params.selectedSources[0].displayName, pages: [1] }]
+            : q.citations,
     };
   });
 }
@@ -1135,7 +1171,20 @@ export async function runStage5VerifyAndRegenerate(params: {
         },
       });
 
-      const fixedByNum = new Map(regenRes.data.questions.map((q) => [q.questionNumber, normalizeQuestionMathFields(q)]));
+      const fixedByNum = new Map(
+        regenRes.data.questions.map((q) => {
+          const normalized = normalizeQuestionMathFields({
+            ...q,
+            citations:
+              q.citations.length > 0
+                ? q.citations
+                : isTopicOnly
+                  ? [{ sourceName: params.selectedSources[0].displayName, pages: [1] }]
+                  : q.citations,
+          });
+          return [q.questionNumber, normalized];
+        }),
+      );
       working = working.map((q) => {
         const replacement = fixedByNum.get(q.questionNumber);
         if (!replacement) return q;

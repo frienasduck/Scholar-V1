@@ -324,7 +324,7 @@ export async function POST(request: NextRequest, context: Context) {
           userId: session.user.id,
           type: "QUESTION_PAPER",
           payload: finalPaper as unknown as Prisma.InputJsonValue,
-          sourceIdsUsed: selectedSources.map((s) => s.id),
+          sourceIdsUsed: selectedSourceIds.length === 0 ? [] : selectedSources.map((s) => s.id),
           citationsJson: uniqueCitations as unknown as Prisma.InputJsonValue,
           updatedAtMs: BigInt(Date.now()),
         },
@@ -370,6 +370,13 @@ export async function POST(request: NextRequest, context: Context) {
       err instanceof NotebookAiReliabilityError
         ? err.message
         : "Generation paused due to an unexpected error. Your progress is saved — tap Retry.";
+    console.error("[papers/step] stage failed", {
+      jobId: job.id,
+      status: job.status,
+      stageIndex: job.stageIndex,
+      code,
+      details: err instanceof NotebookAiReliabilityError ? err.details : undefined,
+    });
     const failed = await db.notebookPaperJob.update({
       where: { id: job.id },
       data: {
