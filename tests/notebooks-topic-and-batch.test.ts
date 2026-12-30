@@ -168,6 +168,13 @@ describe("AI Reliability truncation fallback", () => {
     );
     expect(sum(over3)).toBe(3);
 
+    const zeroFiltered = normalizeMarkingSchemeToExactMarks(
+      [{ step: "Correct option", marks: 1 }, { step: "Distractor note", marks: 0 }],
+      1,
+    );
+    expect(zeroFiltered).toHaveLength(1);
+    expect(zeroFiltered?.[0]?.marks).toBe(1);
+
     const extreme = normalizeMarkingSchemeToExactMarks([{ step: "Tiny", marks: 0.5 }], 5);
     expect(extreme).toBeNull();
   });

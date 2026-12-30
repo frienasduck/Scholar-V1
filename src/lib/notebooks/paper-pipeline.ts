@@ -118,6 +118,11 @@ const draftSectionOutputSchema = z
       .min(1),
   });
 
+const draftMarkingStepSchema = z.object({
+  step: z.string().trim().min(1).max(600),
+  marks: z.coerce.number().min(0).max(10),
+});
+
 const markingSchemeBatchOutputSchema = z
   .object({
     items: z
@@ -126,16 +131,7 @@ const markingSchemeBatchOutputSchema = z
           .object({
             questionNumber: z.number().int().min(1).max(120),
             modelAnswer: z.string().trim().min(1).max(5_000),
-            markingScheme: z
-              .array(
-                z
-                  .object({
-                    step: z.string().trim().min(1).max(600),
-                    marks: z.number().min(0.25).max(10),
-                  }),
-              )
-              .min(1)
-              .max(12),
+            markingScheme: z.array(draftMarkingStepSchema).min(1).max(16),
             keyPoints: z.array(z.string().trim().min(1).max(300)).min(1).max(10),
           }),
       )
@@ -144,14 +140,17 @@ const markingSchemeBatchOutputSchema = z
 
 const verifierOutputSchema = z
   .object({
-    numericalsReSolved: z.number().int().min(0).default(0),
-    passedQuestionNumbers: z.array(z.number().int().min(1)).default([]),
+    numericalsReSolved: z.coerce.number().int().min(0).default(0),
+    passedQuestionNumbers: z.array(z.coerce.number().int().min(1)).default([]),
     failingQuestions: z
       .array(
         z
           .object({
-            questionNumber: z.number().int().min(1),
-            reasons: z.array(z.string().trim().min(1).max(500)).min(1).max(6),
+            questionNumber: z.coerce.number().int().min(1),
+            reasons: z
+              .array(z.string().trim().min(1).max(500))
+              .max(6)
+              .transform((r) => (r.length > 0 ? r : ["Needs revision."])),
           }),
       )
       .default([]),
@@ -171,16 +170,7 @@ const regenerateOutputSchema = z
             options: coercedOptionsSchema,
             correctOption: coercedCorrectOptionSchema,
             modelAnswer: z.string().trim().min(1).max(5_000),
-            markingScheme: z
-              .array(
-                z
-                  .object({
-                    step: z.string().trim().min(1).max(600),
-                    marks: z.number().min(0.25).max(10),
-                  }),
-              )
-              .min(1)
-              .max(12),
+            markingScheme: z.array(draftMarkingStepSchema).min(1).max(16),
             keyPoints: z.array(z.string().trim().min(1).max(300)).min(1).max(10),
             citations: coercedCitationsSchema,
           }),
@@ -1238,8 +1228,9 @@ export async function runStage5VerifyAndRegenerate(params: {
             if (fixed.marks !== target.marks || fixed.section !== target.section) {
               reasons.push(`Q${target.questionNumber} must keep section=${target.section} and marks=${target.marks}.`);
             }
-            const schemeSum = fixed.markingScheme.reduce((s, st) => s + st.marks, 0);
-            if (Math.abs(schemeSum - target.marks) > 0.02) {
+            const normalizedScheme = normalizeMarkingSchemeToExactMarks(fixed.markingScheme, target.marks);
+            if (!normalizedScheme) {
+              const schemeSum = fixed.markingScheme.reduce((s, st) => s + st.marks, 0);
               reasons.push(`Q${target.questionNumber} markingScheme sums to ${schemeSum}, expected ${target.marks}.`);
             }
             const cit = verifyCitationsAgainstChunks(fixed.citations, params.selectedSources, params.allChunks);
@@ -1249,10 +1240,13 @@ export async function runStage5VerifyAndRegenerate(params: {
         },
       });
 
+      const targetMarksByNum = new Map(targetQs.map((t) => [t.questionNumber, t.marks]));
       const fixedByNum = new Map(
         regenRes.data.questions.map((q) => {
+          const targetMarks = targetMarksByNum.get(q.questionNumber) ?? q.marks;
           const normalized = normalizeQuestionMathFields({
             ...q,
+            markingScheme: normalizeMarkingSchemeToExactMarks(q.markingScheme, targetMarks) ?? q.markingScheme,
             citations:
               q.citations.length > 0
                 ? q.citations
