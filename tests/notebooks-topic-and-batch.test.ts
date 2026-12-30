@@ -17,6 +17,7 @@ import {
   computeDynamicModuleTarget,
 } from "@/lib/notebooks/lesson-pipeline";
 import { buildPaperBlueprint, createPaperJobRequestSchema } from "@/lib/notebooks/paper-contracts";
+import { normalizeMarkingSchemeToExactMarks } from "@/lib/notebooks/paper-pipeline";
 import { podcastGenerateRequestSchema } from "@/lib/notebooks/podcast-contracts";
 import {
   buildGroundedSourceBundle,
@@ -122,8 +123,11 @@ describe("AI Reliability truncation fallback", () => {
     const initial = resolveNotebookFallbackCandidates(env);
     expect(initial.some((c) => c.provider === "groq" && c.model === "openai/gpt-oss-120b")).toBe(true);
     expect(initial.some((c) => c.provider === "groq" && c.model === "openai/gpt-oss-20b")).toBe(true);
-    expect(initial.some((c) => c.provider === "groq" && c.model === "llama-3.3-70b-versatile")).toBe(true);
-    expect(initial.some((c) => c.provider === "gemini" && c.model === "gemini-2.5-flash")).toBe(true);
+    expect(initial.some((c) => c.provider === "groq" && c.model === "openai/gpt-oss-120b")).toBe(true);
+    expect(initial.some((c) => c.provider === "groq" && c.model === "openai/gpt-oss-20b")).toBe(true);
+    expect(initial.some((c) => c.provider === "groq" && c.model === "llama-3.3-70b-versatile")).toBe(false);
+    expect(initial.some((c) => c.provider === "gemini" && c.model === "gemini-3.6-flash")).toBe(true);
+    expect(initial.some((c) => c.provider === "gemini" && c.model === "gemini-2.5-flash")).toBe(false);
     expect(initial.some((c) => c.provider === "nvidia" && c.model === "meta/llama-3.3-70b-instruct")).toBe(true);
 
     // Rate-limiting one Groq model must NOT poison sibling Groq models, Gemini, or NVIDIA
@@ -131,9 +135,41 @@ describe("AI Reliability truncation fallback", () => {
     const afterCooldown = resolveNotebookFallbackCandidates(env);
     expect(afterCooldown.some((c) => c.provider === "groq" && c.model === "openai/gpt-oss-120b")).toBe(false);
     expect(afterCooldown[0]).toEqual({ provider: "groq", model: "openai/gpt-oss-20b", endpoint: undefined });
-    expect(afterCooldown.some((c) => c.provider === "gemini" && c.model === "gemini-2.5-flash")).toBe(true);
+    expect(afterCooldown.some((c) => c.provider === "gemini" && c.model === "gemini-3.6-flash")).toBe(true);
     expect(afterCooldown.some((c) => c.provider === "nvidia")).toBe(true);
     providerHealthTracker.resetForTests();
+  });
+
+  it("normalizes slight marking-scheme rounding mismatches to exact marks and rejects extreme ones", () => {
+    const sum = (items: Array<{ step: string; marks: number }> | null) =>
+      items ? items.reduce((a, b) => a + b.marks, 0) : -1;
+
+    const exact = normalizeMarkingSchemeToExactMarks(
+      [{ step: "Formula", marks: 1 }, { step: "Answer", marks: 1 }],
+      2,
+    );
+    expect(sum(exact)).toBe(2);
+
+    const under2 = normalizeMarkingSchemeToExactMarks(
+      [{ step: "Definition", marks: 1 }, { step: "Example", marks: 0.5 }],
+      2,
+    );
+    expect(sum(under2)).toBe(2);
+
+    const under3 = normalizeMarkingSchemeToExactMarks(
+      [{ step: "Given", marks: 0.75 }, { step: "Derivation", marks: 1.5 }],
+      3,
+    );
+    expect(sum(under3)).toBe(3);
+
+    const over3 = normalizeMarkingSchemeToExactMarks(
+      [{ step: "Step 1", marks: 1.5 }, { step: "Step 2", marks: 2 }],
+      3,
+    );
+    expect(sum(over3)).toBe(3);
+
+    const extreme = normalizeMarkingSchemeToExactMarks([{ step: "Tiny", marks: 0.5 }], 5);
+    expect(extreme).toBeNull();
   });
 });
 

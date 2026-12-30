@@ -960,8 +960,9 @@ export async function runStage4WriteMarkingSchemesBatch(params: {
           continue;
         }
         const expectedMarks = draftByNum.get(n)!.marks;
-        const sum = item.markingScheme.reduce((s, st) => s + st.marks, 0);
-        if (Math.abs(sum - expectedMarks) > 0.02) {
+        const normalized = normalizeMarkingSchemeToExactMarks(item.markingScheme, expectedMarks);
+        if (!normalized) {
+          const sum = item.markingScheme.reduce((s, st) => s + st.marks, 0);
           reasons.push(`Q${n} markingScheme sums to ${sum}, must equal ${expectedMarks}.`);
         }
       }
@@ -972,6 +973,8 @@ export async function runStage4WriteMarkingSchemesBatch(params: {
   const itemByNum = new Map(res.data.items.map((it) => [it.questionNumber, it]));
   return params.draftBatch.map((draft) => {
     const it = itemByNum.get(draft.questionNumber)!;
+    const normalizedScheme =
+      normalizeMarkingSchemeToExactMarks(it.markingScheme, draft.marks) ?? it.markingScheme;
     return normalizeQuestionMathFields({
       questionNumber: draft.questionNumber,
       section: draft.section,
@@ -981,11 +984,86 @@ export async function runStage4WriteMarkingSchemesBatch(params: {
       options: draft.options,
       correctOption: draft.correctOption,
       modelAnswer: it.modelAnswer,
-      markingScheme: it.markingScheme,
+      markingScheme: normalizedScheme,
       keyPoints: it.keyPoints,
       citations: draft.citations,
     });
   });
+}
+
+/**
+ * Rebalances LLM-generated marking-scheme step marks to sum EXACTLY to `expectedMarks`
+ * in 0.25-mark increments when the mismatch is small/moderate (<= max(1, 50% of marks)).
+ * Returns `null` for empty/degenerate/wildly mismatched schemes so repair retry still fires.
+ */
+export function normalizeMarkingSchemeToExactMarks(
+  steps: Array<{ step: string; marks: number }>,
+  expectedMarks: number,
+): Array<{ step: string; marks: number }> | null {
+  if (!Number.isFinite(expectedMarks) || expectedMarks <= 0 || steps.length === 0) {
+    return null;
+  }
+  const roundQuarter = (v: number) => Math.max(0.25, Math.round(v * 4) / 4);
+  const cleaned = steps
+    .filter((s) => s && typeof s.step === "string" && s.step.trim().length > 0 && Number.isFinite(s.marks) && s.marks > 0)
+    .map((s) => ({ step: s.step.trim(), marks: roundQuarter(s.marks) }));
+  if (cleaned.length === 0) return null;
+
+  const targetQuarters = Math.round(expectedMarks * 4);
+  const sumQuarters = (arr: Array<{ step: string; marks: number }>) =>
+    arr.reduce((acc, st) => acc + Math.round(st.marks * 4), 0);
+
+  const initialQ = sumQuarters(cleaned);
+  if (Math.abs(initialQ - targetQuarters) === 0) {
+    return cleaned;
+  }
+
+  const maxTolerance = Math.max(1, expectedMarks * 0.5);
+  const diffMarks = (targetQuarters - initialQ) / 4;
+  if (Math.abs(diffMarks) > maxTolerance) {
+    return null;
+  }
+
+  if (diffMarks > 0) {
+    // Undershoot: append a concise concluding step when delta >= 0.5 and room allows, else top up final step.
+    if (diffMarks >= 0.5 && cleaned.length < 5) {
+      return [...cleaned, { step: "Correct final conclusion / units", marks: diffMarks }];
+    }
+    const out = cleaned.map((s) => ({ ...s }));
+    out[out.length - 1].marks = Math.round((out[out.length - 1].marks + diffMarks) * 4) / 4;
+    return out;
+  }
+
+  // Overshoot: cannot represent expectedMarks if minimum 0.25 per step already exceeds it.
+  if (cleaned.length > targetQuarters) {
+    return null;
+  }
+  const scale = targetQuarters / initialQ;
+  const out = cleaned.map((s) => ({
+    step: s.step,
+    marks: Math.max(1, Math.round(s.marks * 4 * scale)) / 4,
+  }));
+  let remainderQ = targetQuarters - sumQuarters(out);
+  while (remainderQ !== 0) {
+    let bestIdx = 0;
+    for (let i = 1; i < out.length; i++) {
+      if (out[i].marks > out[bestIdx].marks) {
+        bestIdx = i;
+      }
+    }
+    const stepQ = Math.round(out[bestIdx].marks * 4);
+    if (remainderQ < 0 && stepQ <= 1) {
+      const reducible = out.findIndex((st) => Math.round(st.marks * 4) > 1);
+      if (reducible === -1) return null;
+      out[reducible].marks = (Math.round(out[reducible].marks * 4) - 1) / 4;
+      remainderQ += 1;
+    } else {
+      const delta = remainderQ > 0 ? 1 : -1;
+      out[bestIdx].marks = (stepQ + delta) / 4;
+      remainderQ -= delta;
+    }
+  }
+  return out;
 }
 
 /**

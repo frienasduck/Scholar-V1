@@ -144,23 +144,22 @@ export function resolveNotebookFallbackCandidates(
   if (env.GROQ_API_KEY?.trim() && env.LAM_PROVIDER_GROQ_ENABLED?.toLowerCase() !== "false") {
     pushUnique("groq", "openai/gpt-oss-120b");
     pushUnique("groq", "openai/gpt-oss-20b");
-    pushUnique("groq", "llama-3.3-70b-versatile");
-    pushUnique("groq", "qwen/qwen3-32b");
-    pushUnique("groq", "meta-llama/llama-4-scout-17b-16e-instruct");
+    pushUnique("groq", "qwen/qwen3.8-27b");
     const envModel = env.GROQ_MODEL?.trim();
-    if (envModel) pushUnique("groq", envModel);
+    if (envModel && envModel !== "llama-3.3-70b-versatile") pushUnique("groq", envModel);
     const envFallback = env.GROQ_FALLBACK_MODEL?.trim();
-    if (envFallback) pushUnique("groq", envFallback);
+    if (envFallback && envFallback !== "llama-3.3-70b-versatile") pushUnique("groq", envFallback);
+    const envReason = env.GROQ_REASONING_MODEL?.trim();
+    if (envReason && envReason !== "llama-3.3-70b-versatile") pushUnique("groq", envReason);
   }
 
   // 2. Gemini direct JSON fallback
   if (env.GEMINI_API_KEY?.trim() && env.LAM_PROVIDER_GEMINI_ENABLED?.toLowerCase() !== "false") {
     const envGemini = env.GEMINI_TEXT_MODEL?.trim();
-    if (envGemini && /^gemini-2\./i.test(envGemini)) {
+    if (envGemini) {
       pushUnique("gemini", envGemini);
     }
-    pushUnique("gemini", "gemini-2.5-flash");
-    pushUnique("gemini", "gemini-2.5-flash-lite");
+    pushUnique("gemini", "gemini-3.6-flash");
   }
 
   // 3. NVIDIA NIM OpenAI-compatible fallback
@@ -171,6 +170,7 @@ export function resolveNotebookFallbackCandidates(
     const nvBase = (env.NVIDIA_TEXT_BASE_URL?.trim() || "https://integrate.api.nvidia.com/v1").replace(/\/$/, "");
     const nvEndpoint = /\/chat\/completions$/i.test(nvBase) ? nvBase : `${nvBase}/chat/completions`;
     pushUnique("nvidia", "meta/llama-3.3-70b-instruct", nvEndpoint);
+    pushUnique("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", nvEndpoint);
     const nvText = env.NVIDIA_TEXT_MODEL?.trim();
     if (nvText) pushUnique("nvidia", nvText, nvEndpoint);
     const nvDefault = env.NVIDIA_MODEL?.trim();
@@ -244,17 +244,20 @@ async function invokeWithFallback(params: {
       if (!isRetryableProviderError(err)) {
         throw err;
       }
+      const errCode = err instanceof AIProviderError ? err.code : undefined;
       console.warn("[Notebooks AI fallback]", {
         provider: candidate.provider,
         model: candidate.model,
         status,
-        code: err instanceof AIProviderError ? err.code : undefined,
+        code: errCode,
         attempt: i + 1,
         of: params.candidates.length,
       });
+      const isModelUnavailable =
+        status === 404 || (typeof errCode === "string" && errCode.endsWith("_MODEL_UNAVAILABLE"));
       providerHealthTracker.recordFailure(healthKey, {
-        status,
-        retryAfterSec,
+        status: isModelUnavailable ? 429 : status,
+        retryAfterSec: isModelUnavailable ? 600 : retryAfterSec,
         code: `HTTP_${status}`,
       });
       // Fast switch when rotating to a DIFFERENT model/provider; short bounded jitter backoff.
