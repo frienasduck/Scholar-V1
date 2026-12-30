@@ -424,19 +424,27 @@ describe("PDF-to-Teach Milestone 11 — Real 1-PDF & 2-PDF E2E Suite", () => {
       selectedSourceIds: [chem.source.id],
       candidates: CANDIDATES,
       signal,
-      invokeModel: async () => {
+      invokeModel: async (_cand, msgs) => {
         lessonCall++;
-        if (lessonCall === 1) {
+        const isBlueprint = (msgs[0]?.content ?? "").includes("learning blueprint");
+        if (isBlueprint) {
+          const maxP = Math.max(chemPage, chem.chunks.reduce((m, c) => Math.max(m, c.pageEnd), 1));
+          const modCount = 12;
           return JSON.stringify({
             title: "Some Basic Concepts of Chemistry",
             iconKey: "science",
             overview: "Core stoichiometry and mole concept from the real NCERT PDF.",
-            modules: [
-              { index: 1, title: "Getting Started", summary: "Orientation", isCheckpoint: false, targetSourceNames: [chem.source.displayName], targetPages: [chemPage] },
-              { index: 2, title: "Laws & Mole Concept", summary: "Core laws", isCheckpoint: false, targetSourceNames: [chem.source.displayName], targetPages: [chemPage] },
-              { index: 3, title: "Stoichiometry", summary: "Calculations", isCheckpoint: false, targetSourceNames: [chem.source.displayName], targetPages: [chemPage] },
-              { index: 4, title: "Checkpoint Quiz", summary: "Recap", isCheckpoint: true, targetSourceNames: [chem.source.displayName], targetPages: [chemPage] },
-            ],
+            modules: Array.from({ length: modCount }, (_, idx) => {
+              const p = Math.min(maxP, Math.max(chemPage, Math.round((idx / (modCount - 1)) * (maxP - chemPage) + chemPage)));
+              return {
+                index: idx + 1,
+                title: idx === 0 ? "Getting Started" : (idx + 1) % 4 === 0 ? `Checkpoint Quiz ${idx + 1}` : `Chemistry Module ${idx + 1}`,
+                summary: `Covers core concepts through page ${p}`,
+                isCheckpoint: (idx + 1) % 4 === 0,
+                targetSourceNames: [chem.source.displayName],
+                targetPages: [p],
+              };
+            }),
           });
         }
         return JSON.stringify({

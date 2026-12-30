@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import type { Prisma } from "@prisma/client";
 import { db } from "@/lib/db";
 import { readBoundedJson, RequestBodyError } from "@/lib/security/request-body";
-import { generateScholarGroqText } from "@/lib/ai/scholar-groq";
-import { streamLamSmartRoutedText } from "@/lib/live-tutor/providers";
+import { createNotebookServerInvoker } from "@/lib/notebooks/paper-invoker";
 import {
   enforceNotebookAiLimits,
   getOwnedNotebook,
@@ -95,40 +94,7 @@ export async function POST(request: NextRequest, context: Context) {
   }
 
   const signal = AbortSignal.any([request.signal, AbortSignal.timeout(55_000)]);
-  const invokeModel = async (
-    candidate: { provider: string; model: string },
-    msgs: Array<{ role: "system" | "user" | "assistant"; content: string }>,
-    sig: AbortSignal,
-  ) => {
-    if (candidate.provider === "groq") {
-      return generateScholarGroqText({
-        messages: msgs,
-        model: candidate.model,
-        temperature: 0.35,
-        maxTokens: 6_500,
-        jsonObject: true,
-        signal: sig,
-        singleAttempt: true,
-      });
-    }
-    let collected = "";
-    await streamLamSmartRoutedText({
-      routingMode: "think",
-      prompt: "",
-      assistantMode: "study-studio",
-      requestedProvider: candidate.provider,
-      requestedModel: candidate.model,
-      platformPremium: false,
-      messages: msgs,
-      temperature: 0.35,
-      maxTokens: 6_500,
-      signal: sig,
-      onDelta: (delta) => {
-        collected += delta;
-      },
-    });
-    return collected;
-  };
+  const invokeModel = createNotebookServerInvoker({ temperature: 0.35, maxTokens: 6_500 });
 
   try {
     const result = await runGenerateFlashcardDeck({
@@ -191,6 +157,7 @@ export async function POST(request: NextRequest, context: Context) {
       return notebookJsonError(err.code, err.message, err.status);
     }
     if (err instanceof NotebookAiReliabilityError) {
+      console.warn("[Notebooks flashcards reliability error]", { code: err.code, details: err.details?.slice(0, 6) });
       return notebookJsonError(err.code, err.message, err.status);
     }
     return notebookJsonError(

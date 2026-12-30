@@ -45,76 +45,60 @@ const noUrlString = (max: number) =>
     .refine((v) => !/https?:\/\//i.test(v), "Image URLs are not allowed inside native VISUAL_DIAGRAM specs.");
 
 export const visualDiagramSpecSchema = z.discriminatedUnion("kind", [
-  z
-    .object({
-      kind: z.literal("INDEXED_BOX_ARRAY"),
-      cells: z.array(noUrlString(40)).min(2).max(12),
-      groupLabel: z.string().trim().max(80).default(""),
-      highlightIndices: z.array(z.number().int().min(0).max(11)).max(12).default([]),
-      showNegativeIndices: z.boolean().default(true),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("COMPARISON_SPLIT"),
-      leftTitle: noUrlString(60),
-      leftPoints: z.array(noUrlString(220)).min(2).max(5),
-      rightTitle: noUrlString(60),
-      rightPoints: z.array(noUrlString(220)).min(2).max(5),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("FLOW_PIPELINE"),
-      steps: z
-        .array(
-          z
-            .object({
-              label: noUrlString(60),
-              detail: z.string().trim().max(160).default(""),
-            })
-            .strict(),
-        )
-        .min(3)
-        .max(5),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("LABELED_HIERARCHY"),
-      rootLabel: noUrlString(60),
-      branches: z
-        .array(
-          z
-            .object({
-              label: noUrlString(60),
-              children: z.array(noUrlString(60)).max(4).default([]),
-            })
-            .strict(),
-        )
-        .min(2)
-        .max(5),
-    })
-    .strict(),
-  z
-    .object({
-      kind: z.literal("KEY_VALUE_MATRIX"),
-      keyHeader: noUrlString(40),
-      valueHeader: noUrlString(40),
-      rows: z
-        .array(
-          z
-            .object({
-              key: noUrlString(60),
-              value: noUrlString(180),
-              badge: z.string().trim().max(30).default(""),
-            })
-            .strict(),
-        )
-        .min(2)
-        .max(6),
-    })
-    .strict(),
+  z.object({
+    kind: z.literal("INDEXED_BOX_ARRAY"),
+    cells: z.array(noUrlString(40)).min(2).max(12),
+    groupLabel: z.string().trim().max(80).default(""),
+    highlightIndices: z.array(z.number().int().min(0).max(11)).max(12).default([]),
+    showNegativeIndices: z.boolean().default(true),
+  }),
+  z.object({
+    kind: z.literal("COMPARISON_SPLIT"),
+    leftTitle: noUrlString(60),
+    leftPoints: z.array(noUrlString(220)).min(2).max(5),
+    rightTitle: noUrlString(60),
+    rightPoints: z.array(noUrlString(220)).min(2).max(5),
+  }),
+  z.object({
+    kind: z.literal("FLOW_PIPELINE"),
+    steps: z
+      .array(
+        z.object({
+          label: noUrlString(60),
+          detail: z.string().trim().max(160).default(""),
+        }),
+      )
+      .min(3)
+      .max(5),
+  }),
+  z.object({
+    kind: z.literal("LABELED_HIERARCHY"),
+    rootLabel: noUrlString(60),
+    branches: z
+      .array(
+        z.object({
+          label: noUrlString(60),
+          children: z.array(noUrlString(60)).max(4).default([]),
+        }),
+      )
+      .min(2)
+      .max(5),
+  }),
+  z.object({
+    kind: z.literal("KEY_VALUE_MATRIX"),
+    keyHeader: noUrlString(40),
+    valueHeader: noUrlString(40),
+    rows: z
+      .array(
+        z.object({
+          key: noUrlString(60),
+          value: noUrlString(180),
+          badge: z.string().trim().max(30).default(""),
+        }),
+      )
+      .min(2)
+      .max(6),
+  }),
 ]);
 
 export type VisualDiagramSpec = z.infer<typeof visualDiagramSpecSchema>;
@@ -160,56 +144,64 @@ export const mcqCardSchema = z.object({
   type: z.literal("MCQ"),
   question: z.string().trim().min(8).max(1_000),
   options: z.array(z.string().trim().min(1).max(320)).length(4),
-  correctIndex: z.number().int().min(0).max(3),
-  reinforcement: z.string().trim().min(4).max(320),
+  correctIndex: z.preprocess(
+    (v) => (typeof v === "string" ? Number.parseInt(v.trim(), 10) : v),
+    z.number().int().min(0).max(3),
+  ),
+  reinforcement: z
+    .string()
+    .trim()
+    .max(320)
+    .nullish()
+    .transform((v) => (v && v.length > 0 ? v : "Well done!")),
   explanation: z.string().trim().min(4).max(1_200),
   citations: z.array(notebookCitationSchema).min(1).max(8),
 });
 
+function ensureCorrectWordInBank<T extends { wordBank: string[]; correctWord: string }>(val: T): T {
+  const target = val.correctWord.trim();
+  const seen = new Set<string>();
+  const deduped: string[] = [];
+  for (const w of val.wordBank) {
+    const clean = w.trim();
+    if (!clean) continue;
+    const key = clean.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    deduped.push(clean);
+  }
+  if (!seen.has(target.toLowerCase())) {
+    if (deduped.length >= 5) {
+      deduped[deduped.length - 1] = target;
+    } else {
+      deduped.push(target);
+    }
+  }
+  return { ...val, correctWord: target, wordBank: deduped.slice(0, 5) };
+}
+
 export const fillInTheBlankDraftBaseSchema = z
   .object({
     promptBefore: z.string().trim().min(1).max(400),
-    promptAfter: z.string().trim().max(400).default(""),
-    wordBank: z.array(z.string().trim().min(1).max(60)).min(3).max(5),
+    promptAfter: z.string().trim().max(400).nullish().transform((v) => v ?? ""),
+    wordBank: z.array(z.string().trim().min(1).max(60)).min(2).max(6),
     correctWord: z.string().trim().min(1).max(60),
     explanation: z.string().trim().min(4).max(800),
     citations: z.array(notebookCitationSchema).min(1).max(8),
   })
-  .superRefine((val, ctx) => {
-    const matched = val.wordBank.some(
-      (w) => w.toLowerCase() === val.correctWord.toLowerCase(),
-    );
-    if (!matched) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["correctWord"],
-        message: "correctWord must appear in wordBank.",
-      });
-    }
-  });
+  .transform(ensureCorrectWordInBank);
 
 export const fillInTheBlankBodyDraftSchema = z
   .object({
     type: z.literal("FILL_IN_THE_BLANK"),
     promptBefore: z.string().trim().min(1).max(400),
-    promptAfter: z.string().trim().max(400).default(""),
-    wordBank: z.array(z.string().trim().min(1).max(60)).min(3).max(5),
+    promptAfter: z.string().trim().max(400).nullish().transform((v) => v ?? ""),
+    wordBank: z.array(z.string().trim().min(1).max(60)).min(2).max(6),
     correctWord: z.string().trim().min(1).max(60),
     explanation: z.string().trim().min(4).max(800),
     citations: z.array(notebookCitationSchema).min(1).max(8),
   })
-  .superRefine((val, ctx) => {
-    const matched = val.wordBank.some(
-      (w) => w.toLowerCase() === val.correctWord.toLowerCase(),
-    );
-    if (!matched) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["correctWord"],
-        message: "correctWord must appear in wordBank.",
-      });
-    }
-  });
+  .transform(ensureCorrectWordInBank);
 
 export const fillInTheBlankCardSchema = z
   .object({
@@ -239,11 +231,14 @@ export const fillInTheBlankCardSchema = z
 export const codeOrFormulaCardSchema = z.object({
   id: z.string().trim().min(1).max(80),
   type: z.literal("CODE_OR_FORMULA"),
-  mode: z.enum(["CODE", "FORMULA"]),
+  mode: z.preprocess(
+    (v) => (typeof v === "string" ? v.trim().toUpperCase() : v),
+    z.enum(["CODE", "FORMULA"]),
+  ),
   title: z.string().trim().min(1).max(140),
-  language: z.string().trim().max(30).default(""),
+  language: z.string().trim().max(30).nullish().transform((v) => v ?? ""),
   content: z.string().trim().min(2).max(2_500),
-  output: z.string().trim().max(600).default(""),
+  output: z.string().trim().max(600).nullish().transform((v) => v ?? ""),
   takeaway: z.string().trim().min(4).max(400),
   citations: z.array(notebookCitationSchema).min(1).max(8),
 });
@@ -281,12 +276,12 @@ export const lessonCardSchema = z.union([
 export type LessonCard = z.infer<typeof lessonCardSchema>;
 
 export const lessonModuleBlueprintSchema = z.object({
-  index: z.number().int().min(1).max(12),
+  index: z.number().int().min(1).max(20),
   title: z.string().trim().min(2).max(120),
   summary: z.string().trim().min(4).max(280),
   isCheckpoint: z.boolean().default(false),
   targetSourceNames: z.array(z.string().trim().min(1).max(200)).min(1).max(6),
-  targetPages: z.array(z.number().int().min(1).max(2_000)).min(1).max(12),
+  targetPages: z.array(z.number().int().min(1).max(2_000)).min(1).max(20),
 });
 
 export type LessonModuleBlueprint = z.infer<typeof lessonModuleBlueprintSchema>;
@@ -295,14 +290,14 @@ export const lessonBlueprintSchema = z.object({
   title: z.string().trim().min(3).max(140),
   iconKey: z.string().trim().min(1).max(40).default("book"),
   overview: z.string().trim().min(8).max(600),
-  modules: z.array(lessonModuleBlueprintSchema).min(3).max(9),
+  modules: z.array(lessonModuleBlueprintSchema).min(3).max(18),
 });
 
 export type LessonBlueprint = z.infer<typeof lessonBlueprintSchema>;
 
 export const lessonModuleStateSchema = z
   .object({
-    index: z.number().int().min(1).max(12),
+    index: z.number().int().min(1).max(20),
     status: z.enum(LESSON_MODULE_STATUSES),
     errorMessage: z.string().max(400).nullable().default(null),
   })
@@ -312,7 +307,7 @@ export type LessonModuleState = z.infer<typeof lessonModuleStateSchema>;
 
 export const lessonModuleSchema = z
   .object({
-    index: z.number().int().min(1).max(12),
+    index: z.number().int().min(1).max(20),
     title: z.string().trim().min(2).max(120),
     summary: z.string().trim().max(280).default(""),
     isCheckpoint: z.boolean().default(false),
@@ -360,18 +355,51 @@ export const createLessonJobRequestSchema = z
 
 export const stepLessonJobRequestSchema = z
   .object({
-    moduleIndex: z.number().int().min(1).max(12).optional(),
-    retryModuleIndex: z.number().int().min(1).max(12).optional(),
+    moduleIndex: z.number().int().min(1).max(20).optional(),
+    retryModuleIndex: z.number().int().min(1).max(20).optional(),
   })
   .strict();
 
 /**
- * Ensures there is a Checkpoint quiz every 3 to 4 modules across a generated blueprint.
+ * Ensures there is a Checkpoint quiz approximately every 3 to 4 teaching modules
+ * across the entire roadmap (works generically for both short 5-module and long 12–16 module PDFs).
  */
 export function ensureCheckpointCadence(
   modules: LessonModuleBlueprint[],
 ): LessonModuleBlueprint[] {
-  const result = modules.map((m, i) => ({ ...m, index: i + 1 }));
+  const result: LessonModuleBlueprint[] = [];
+  let sinceLastCheckpoint = 0;
+
+  for (let i = 0; i < modules.length; i++) {
+    const m = modules[i];
+    if (m.isCheckpoint) {
+      result.push({ ...m });
+      sinceLastCheckpoint = 0;
+      continue;
+    }
+    result.push({ ...m });
+    sinceLastCheckpoint++;
+    const hasMore = i < modules.length - 1;
+    // Insert a natural checkpoint quiz after every 4 consecutive teaching modules when budget allows
+    if (sinceLastCheckpoint >= 4 && hasMore && result.length < 18) {
+      const nextIsAlreadyCheckpoint = Boolean(modules[i + 1]?.isCheckpoint);
+      if (!nextIsAlreadyCheckpoint) {
+        const coveredPages = [...new Set(result.slice(-4).flatMap((r) => r.targetPages))].slice(0, 12);
+        const coveredSources = [...new Set(result.slice(-4).flatMap((r) => r.targetSourceNames))].slice(0, 6);
+        result.push({
+          index: result.length + 1,
+          title: `Checkpoint Quiz (${m.title.slice(0, 32).trim()})`,
+          summary: "Quick interactive check reinforcing the last few concepts before moving ahead.",
+          isCheckpoint: true,
+          targetSourceNames: coveredSources.length > 0 ? coveredSources : m.targetSourceNames,
+          targetPages: coveredPages.length > 0 ? coveredPages : m.targetPages,
+        });
+        sinceLastCheckpoint = 0;
+      }
+    }
+  }
+
+  // Fallback for short 4-module blueprints with no checkpoints
   if (result.length >= 4 && !result.some((m) => m.isCheckpoint)) {
     const targetIdx = Math.min(3, result.length - 1);
     result[targetIdx] = {
@@ -382,7 +410,8 @@ export function ensureCheckpointCadence(
         : `Checkpoint: ${result[targetIdx].title}`,
     };
   }
-  return result;
+
+  return result.slice(0, 18).map((m, i) => ({ ...m, index: i + 1 }));
 }
 
 /**

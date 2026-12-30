@@ -8,6 +8,7 @@ import {
   notebookJsonError,
   requireNotebookSession,
 } from "@/lib/notebooks/auth";
+import { NotebookAiReliabilityError } from "@/lib/notebooks/ai-reliability";
 import { invokeNotebookServerModel } from "@/lib/notebooks/paper-invoker";
 import { createGeneralTopicSyntheticSources } from "@/lib/notebooks/source-selection";
 import {
@@ -279,6 +280,13 @@ export async function POST(request: NextRequest, context: Context) {
   } catch (err) {
     // Isolate failure to ONLY this module so all other READY modules keep working & this one can be retried alone!
     const errMsg = err instanceof Error ? err.message.slice(0, 320) : "Module generation failed. Tap Retry.";
+    console.warn("[Notebooks lesson module error]", {
+      jobId: job.id,
+      moduleIndex: targetIndex,
+      code: err instanceof NotebookAiReliabilityError ? err.code : "MODULE_FAILED",
+      details: err instanceof NotebookAiReliabilityError ? err.details?.slice(0, 8) : undefined,
+      message: errMsg,
+    });
     const nextModules = modules.map((m) =>
       m.index === targetIndex ? { ...m, status: "FAILED" as const, errorMessage: errMsg } : m,
     );

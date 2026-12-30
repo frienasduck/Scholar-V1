@@ -86,8 +86,131 @@ function retryAfterFromError(err: unknown): number | undefined {
 
 function isRetryableProviderError(err: unknown): boolean {
   const status = statusFromError(err);
-  if (status === 429 || status === 502 || status === 503 || status === 504) return true;
-  return err instanceof AIProviderError && err.code === "AI_OUTPUT_TRUNCATED";
+  if (
+    status === 0 ||
+    status === 404 ||
+    status === 422 ||
+    status === 429 ||
+    status === 500 ||
+    status === 502 ||
+    status === 503 ||
+    status === 504
+  ) {
+    return true;
+  }
+  return (
+    err instanceof AIProviderError &&
+    [
+      "AI_OUTPUT_TRUNCATED",
+      "GROQ_INVALID_JSON",
+      "GROQ_EMPTY_RESPONSE",
+      "GROQ_INVALID_REQUEST",
+      "GROQ_MODEL_UNAVAILABLE",
+      "GEMINI_INVALID_REQUEST",
+      "GEMINI_MODEL_UNAVAILABLE",
+      "GEMINI_EMPTY_RESPONSE",
+      "NVIDIA_INVALID_REQUEST",
+      "NVIDIA_MODEL_UNAVAILABLE",
+      "NVIDIA_EMPTY_RESPONSE",
+      "AI_STREAM_INCOMPLETE",
+    ].includes(err.code)
+  );
+}
+
+function candidateHealthKey(c: RoutedCandidate): string {
+  return `${c.provider}:${c.model}`;
+}
+
+/**
+ * Multi-model & multi-provider fallback chain dedicated to server-side Notebook Studio generation.
+ *
+ * Uses **independent per-model quota keys** (`provider:model`) so a 429 on one Groq model
+ * immediately rotates across sibling Groq models → Gemini direct JSON → NVIDIA NIM →
+ * Cloudflare / OpenRouter / Local without ever poisoning healthy models.
+ */
+export function resolveNotebookFallbackCandidates(
+  env: NodeJS.ProcessEnv = process.env,
+): RoutedCandidate[] {
+  const ordered: RoutedCandidate[] = [];
+  const pushUnique = (provider: RoutedCandidate["provider"], model: string, endpoint?: string) => {
+    const cleanModel = model.trim();
+    if (!cleanModel) return;
+    if (!ordered.some((c) => c.provider === provider && c.model === cleanModel)) {
+      ordered.push({ provider, model: cleanModel, endpoint });
+    }
+  };
+
+  // 1. Groq multi-model pool (each model carries its own independent Groq TPM quota)
+  if (env.GROQ_API_KEY?.trim() && env.LAM_PROVIDER_GROQ_ENABLED?.toLowerCase() !== "false") {
+    pushUnique("groq", "openai/gpt-oss-120b");
+    pushUnique("groq", "openai/gpt-oss-20b");
+    pushUnique("groq", "llama-3.3-70b-versatile");
+    pushUnique("groq", "qwen/qwen3-32b");
+    pushUnique("groq", "meta-llama/llama-4-scout-17b-16e-instruct");
+    const envModel = env.GROQ_MODEL?.trim();
+    if (envModel) pushUnique("groq", envModel);
+    const envFallback = env.GROQ_FALLBACK_MODEL?.trim();
+    if (envFallback) pushUnique("groq", envFallback);
+  }
+
+  // 2. Gemini direct JSON fallback
+  if (env.GEMINI_API_KEY?.trim() && env.LAM_PROVIDER_GEMINI_ENABLED?.toLowerCase() !== "false") {
+    const envGemini = env.GEMINI_TEXT_MODEL?.trim();
+    if (envGemini && /^gemini-2\./i.test(envGemini)) {
+      pushUnique("gemini", envGemini);
+    }
+    pushUnique("gemini", "gemini-2.5-flash");
+    pushUnique("gemini", "gemini-2.5-flash-lite");
+  }
+
+  // 3. NVIDIA NIM OpenAI-compatible fallback
+  if (
+    (env.NVIDIA_TEXT_API_KEY ?? env.NVIDIA_API_KEY)?.trim() &&
+    env.LAM_PROVIDER_NVIDIA_ENABLED?.toLowerCase() !== "false"
+  ) {
+    const nvBase = (env.NVIDIA_TEXT_BASE_URL?.trim() || "https://integrate.api.nvidia.com/v1").replace(/\/$/, "");
+    const nvEndpoint = /\/chat\/completions$/i.test(nvBase) ? nvBase : `${nvBase}/chat/completions`;
+    pushUnique("nvidia", "meta/llama-3.3-70b-instruct", nvEndpoint);
+    const nvText = env.NVIDIA_TEXT_MODEL?.trim();
+    if (nvText) pushUnique("nvidia", nvText, nvEndpoint);
+    const nvDefault = env.NVIDIA_MODEL?.trim();
+    if (nvDefault) pushUnique("nvidia", nvDefault, nvEndpoint);
+  }
+
+  // 4. Optional additional providers if configured
+  if (env.CLOUDFLARE_ACCOUNT_ID?.trim() && env.CLOUDFLARE_API_TOKEN?.trim()) {
+    const cfModel = env.CLOUDFLARE_AI_MODEL?.trim() || "@cf/meta/llama-3.3-70b-instruct-fp8-fast";
+    pushUnique(
+      "cloudflare",
+      cfModel,
+      `https://api.cloudflare.com/client/v4/accounts/${env.CLOUDFLARE_ACCOUNT_ID.trim()}/ai/v1/chat/completions`,
+    );
+  }
+  if (env.OPENROUTER_API_KEY?.trim()) {
+    pushUnique(
+      "openrouter",
+      env.OPENROUTER_MODEL?.trim() || "meta-llama/llama-3.3-70b-instruct:free",
+      "https://openrouter.ai/api/v1/chat/completions",
+    );
+  }
+  if (env.LAM_LOCAL_BASE_URL?.trim()) {
+    pushUnique(
+      "local",
+      env.LAM_LOCAL_MODEL?.trim() || "qwen2.5:7b",
+      `${env.LAM_LOCAL_BASE_URL.trim().replace(/\/$/, "")}/v1/chat/completions`,
+    );
+  }
+
+  if (ordered.length === 0) return resolveSmartRouterCandidates({ effectiveMode: "think", platformPremium: false, env });
+
+  // Filter out cooling-down per-model keys; if all are cooling down, try earliest-expiring first.
+  const healthy = ordered.filter((c) => !providerHealthTracker.isCoolingDown(candidateHealthKey(c)));
+  if (healthy.length > 0) return healthy;
+  return [...ordered].sort(
+    (a, b) =>
+      providerHealthTracker.cooldownUntil(candidateHealthKey(a)) -
+      providerHealthTracker.cooldownUntil(candidateHealthKey(b)),
+  );
 }
 
 async function invokeWithFallback(params: {
@@ -104,11 +227,12 @@ async function invokeWithFallback(params: {
 
   for (let i = 0; i < params.candidates.length; i++) {
     const candidate = params.candidates[i];
+    const healthKey = candidateHealthKey(candidate);
     params.signal.throwIfAborted();
     attemptsUsed++;
     try {
       const text = await params.invokeModel(candidate, params.messages, params.signal);
-      providerHealthTracker.recordSuccess(candidate.provider);
+      providerHealthTracker.recordSuccess(healthKey);
       return { text, candidate, attemptsUsed, fallbackUsed: i > 0 };
     } catch (err) {
       lastError = err;
@@ -120,17 +244,33 @@ async function invokeWithFallback(params: {
       if (!isRetryableProviderError(err)) {
         throw err;
       }
-      providerHealthTracker.recordFailure(candidate.provider, {
+      console.warn("[Notebooks AI fallback]", {
+        provider: candidate.provider,
+        model: candidate.model,
+        status,
+        code: err instanceof AIProviderError ? err.code : undefined,
+        attempt: i + 1,
+        of: params.candidates.length,
+      });
+      providerHealthTracker.recordFailure(healthKey, {
         status,
         retryAfterSec,
         code: `HTTP_${status}`,
       });
-      // Backoff with jitter before switching to the next fallback candidate.
+      // Fast switch when rotating to a DIFFERENT model/provider; short bounded jitter backoff.
       if (i < params.candidates.length - 1) {
-        const expDelay = Math.min(4_000, params.baseBackoffMs * Math.pow(2, i));
-        const jitter = Math.floor(params.random() * Math.max(10, Math.floor(expDelay * 0.25)));
-        const hintedDelay = retryAfterSec ? Math.min(4_000, retryAfterSec * 1000) : 0;
-        await params.sleep(Math.max(expDelay + jitter, hintedDelay), params.signal);
+        const next = params.candidates[i + 1];
+        const sameTarget = next.provider === candidate.provider && next.model === candidate.model;
+        if (sameTarget) {
+          const expDelay = Math.min(4_000, params.baseBackoffMs * Math.pow(2, i));
+          const jitter = Math.floor(params.random() * Math.max(10, Math.floor(expDelay * 0.25)));
+          const hintedDelay = retryAfterSec ? Math.min(4_000, retryAfterSec * 1000) : 0;
+          await params.sleep(Math.max(expDelay + jitter, hintedDelay), params.signal);
+        } else {
+          const quickDelay = Math.min(1_500, params.baseBackoffMs);
+          const jitter = Math.floor(params.random() * Math.max(10, Math.floor(quickDelay * 0.2)));
+          await params.sleep(Math.min(1_500, quickDelay + jitter), params.signal);
+        }
       }
     }
   }
@@ -189,10 +329,7 @@ export async function runReliableStructuredGeneration<T>(
   const candidates =
     params.candidates && params.candidates.length > 0
       ? params.candidates
-      : resolveSmartRouterCandidates({
-          effectiveMode: "think",
-          platformPremium: false,
-        });
+      : resolveNotebookFallbackCandidates();
 
   if (candidates.length === 0) {
     throw new NotebookAiReliabilityError(
@@ -242,8 +379,17 @@ export async function runReliableStructuredGeneration<T>(
     },
   ];
 
+  const failedKey = candidateHealthKey(firstCall.candidate);
+  const repairCandidates =
+    candidates.length > 1
+      ? [
+          ...candidates.filter((c) => candidateHealthKey(c) !== failedKey),
+          firstCall.candidate,
+        ]
+      : candidates;
+
   const secondCall = await invokeWithFallback({
-    candidates,
+    candidates: repairCandidates,
     messages: repairMessages,
     signal: params.signal,
     invokeModel: params.invokeModel,
