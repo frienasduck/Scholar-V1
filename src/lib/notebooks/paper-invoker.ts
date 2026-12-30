@@ -167,31 +167,71 @@ async function invokeOpenAiCompatibleDirect(params: {
   }
 }
 
+async function runWithCandidateTimeout<T>(
+  parentSignal: AbortSignal,
+  timeoutMs: number,
+  provider: string,
+  run: (candidateSignal: AbortSignal) => Promise<T>,
+): Promise<T> {
+  const local = new AbortController();
+  let timedOut = false;
+  const onParentAbort = () => local.abort(parentSignal.reason);
+  if (parentSignal.aborted) {
+    local.abort(parentSignal.reason);
+  } else {
+    parentSignal.addEventListener("abort", onParentAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    local.abort(new Error("candidate_timeout"));
+  }, timeoutMs);
+  try {
+    return await run(local.signal);
+  } catch (err) {
+    if (timedOut && !parentSignal.aborted) {
+      throw new AIProviderError(
+        `${provider.toUpperCase()} timed out after ${Math.round(timeoutMs / 1000)}s.`,
+        504,
+        "PROVIDER_CANDIDATE_TIMEOUT",
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    parentSignal.removeEventListener("abort", onParentAbort);
+  }
+}
+
 export function createNotebookServerInvoker(opts: InvokerOpts = {}): PaperModelInvoker {
   const temperature = opts.temperature ?? 0.25;
   const maxTokens = opts.maxTokens ?? 6_500;
+  const perCandidateTimeoutMs = 18_000;
 
   return async (candidate, msgs, sig) => {
     if (candidate.provider === "groq") {
-      return generateScholarGroqText({
-        messages: msgs,
-        model: candidate.model,
-        temperature,
-        maxTokens,
-        jsonObject: true,
-        signal: sig,
-        singleAttempt: true,
-      });
+      return runWithCandidateTimeout(sig, perCandidateTimeoutMs, "groq", (candidateSignal) =>
+        generateScholarGroqText({
+          messages: msgs,
+          model: candidate.model,
+          temperature,
+          maxTokens,
+          jsonObject: true,
+          signal: candidateSignal,
+          singleAttempt: true,
+        }),
+      );
     }
 
     if (candidate.provider === "gemini") {
-      return invokeGeminiDirect({
-        model: candidate.model,
-        messages: msgs,
-        temperature,
-        maxTokens,
-        signal: sig,
-      });
+      return runWithCandidateTimeout(sig, perCandidateTimeoutMs, "gemini", (candidateSignal) =>
+        invokeGeminiDirect({
+          model: candidate.model,
+          messages: msgs,
+          temperature,
+          maxTokens,
+          signal: candidateSignal,
+        }),
+      );
     }
 
     if (candidate.provider === "nvidia") {
@@ -201,16 +241,18 @@ export function createNotebookServerInvoker(opts: InvokerOpts = {}): PaperModelI
       }
       const nvBase = (process.env.NVIDIA_TEXT_BASE_URL?.trim() || "https://integrate.api.nvidia.com/v1").replace(/\/$/, "");
       const endpoint = candidate.endpoint ?? (/\/chat\/completions$/i.test(nvBase) ? nvBase : `${nvBase}/chat/completions`);
-      return invokeOpenAiCompatibleDirect({
-        provider: "nvidia",
-        endpoint,
-        apiKey,
-        model: candidate.model,
-        messages: msgs,
-        temperature,
-        maxTokens,
-        signal: sig,
-      });
+      return runWithCandidateTimeout(sig, perCandidateTimeoutMs, "nvidia", (candidateSignal) =>
+        invokeOpenAiCompatibleDirect({
+          provider: "nvidia",
+          endpoint,
+          apiKey,
+          model: candidate.model,
+          messages: msgs,
+          temperature,
+          maxTokens,
+          signal: candidateSignal,
+        }),
+      );
     }
 
     const endpoint = candidate.endpoint;
@@ -224,16 +266,18 @@ export function createNotebookServerInvoker(opts: InvokerOpts = {}): PaperModelI
           ? (process.env.OPENROUTER_API_KEY?.trim() ?? "")
           : (process.env.LAM_LOCAL_API_KEY?.trim() ?? "");
 
-    return invokeOpenAiCompatibleDirect({
-      provider: candidate.provider,
-      endpoint,
-      apiKey,
-      model: candidate.model,
-      messages: msgs,
-      temperature,
-      maxTokens,
-      signal: sig,
-    });
+    return runWithCandidateTimeout(sig, perCandidateTimeoutMs, candidate.provider, (candidateSignal) =>
+      invokeOpenAiCompatibleDirect({
+        provider: candidate.provider,
+        endpoint,
+        apiKey,
+        model: candidate.model,
+        messages: msgs,
+        temperature,
+        maxTokens,
+        signal: candidateSignal,
+      }),
+    );
   };
 }
 

@@ -112,6 +112,7 @@ function isRetryableProviderError(err: unknown): boolean {
       "NVIDIA_INVALID_REQUEST",
       "NVIDIA_MODEL_UNAVAILABLE",
       "NVIDIA_EMPTY_RESPONSE",
+      "PROVIDER_CANDIDATE_TIMEOUT",
       "AI_STREAM_INCOMPLETE",
     ].includes(err.code)
   );
@@ -153,7 +154,18 @@ export function resolveNotebookFallbackCandidates(
     if (envReason && envReason !== "llama-3.3-70b-versatile") pushUnique("groq", envReason);
   }
 
-  // 2. Gemini direct JSON fallback
+  const hasNvidia =
+    Boolean((env.NVIDIA_TEXT_API_KEY ?? env.NVIDIA_API_KEY)?.trim()) &&
+    env.LAM_PROVIDER_NVIDIA_ENABLED?.toLowerCase() !== "false";
+  const nvBase = (env.NVIDIA_TEXT_BASE_URL?.trim() || "https://integrate.api.nvidia.com/v1").replace(/\/$/, "");
+  const nvEndpoint = /\/chat\/completions$/i.test(nvBase) ? nvBase : `${nvBase}/chat/completions`;
+
+  // 2. Fast verified NVIDIA NIM model (responds in ~2-4s on staging)
+  if (hasNvidia) {
+    pushUnique("nvidia", "meta/llama-3.3-70b-instruct", nvEndpoint);
+  }
+
+  // 3. Gemini direct JSON fallback
   if (env.GEMINI_API_KEY?.trim() && env.LAM_PROVIDER_GEMINI_ENABLED?.toLowerCase() !== "false") {
     const envGemini = env.GEMINI_TEXT_MODEL?.trim();
     if (envGemini) {
@@ -162,14 +174,8 @@ export function resolveNotebookFallbackCandidates(
     pushUnique("gemini", "gemini-3.6-flash");
   }
 
-  // 3. NVIDIA NIM OpenAI-compatible fallback
-  if (
-    (env.NVIDIA_TEXT_API_KEY ?? env.NVIDIA_API_KEY)?.trim() &&
-    env.LAM_PROVIDER_NVIDIA_ENABLED?.toLowerCase() !== "false"
-  ) {
-    const nvBase = (env.NVIDIA_TEXT_BASE_URL?.trim() || "https://integrate.api.nvidia.com/v1").replace(/\/$/, "");
-    const nvEndpoint = /\/chat\/completions$/i.test(nvBase) ? nvBase : `${nvBase}/chat/completions`;
-    pushUnique("nvidia", "meta/llama-3.3-70b-instruct", nvEndpoint);
+  // 4. Secondary NVIDIA NIM models
+  if (hasNvidia) {
     pushUnique("nvidia", "nvidia/nemotron-3-ultra-550b-a55b", nvEndpoint);
     const nvText = env.NVIDIA_TEXT_MODEL?.trim();
     if (nvText) pushUnique("nvidia", nvText, nvEndpoint);

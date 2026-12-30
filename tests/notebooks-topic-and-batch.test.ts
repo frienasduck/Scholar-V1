@@ -178,6 +178,32 @@ describe("AI Reliability truncation fallback", () => {
     const extreme = normalizeMarkingSchemeToExactMarks([{ step: "Tiny", marks: 0.5 }], 5);
     expect(extreme).toBeNull();
   });
+
+  it("rotates cleanly to the next provider when a candidate hits PROVIDER_CANDIDATE_TIMEOUT", async () => {
+    providerHealthTracker.resetForTests();
+    const seen: string[] = [];
+    const res = await runReliableStructuredGeneration({
+      schema: z.object({ ok: z.boolean() }),
+      messages: [{ role: "user", content: "hi" }],
+      signal: new AbortController().signal,
+      baseBackoffMs: 0,
+      candidates: [
+        { provider: "gemini", model: "gemini-3.6-flash" },
+        { provider: "nvidia", model: "meta/llama-3.3-70b-instruct" },
+      ],
+      invokeModel: async (cand) => {
+        seen.push(`${cand.provider}:${cand.model}`);
+        if (cand.provider === "gemini") {
+          throw new AIProviderError("GEMINI timed out after 18s.", 504, "PROVIDER_CANDIDATE_TIMEOUT");
+        }
+        return JSON.stringify({ ok: true });
+      },
+    });
+    expect(res.data.ok).toBe(true);
+    expect(res.fallbackUsed).toBe(true);
+    expect(seen).toEqual(["gemini:gemini-3.6-flash", "nvidia:meta/llama-3.3-70b-instruct"]);
+    providerHealthTracker.resetForTests();
+  });
 });
 
 describe("Full-PDF Roadmap Scaling & Relaxed Lesson Schemas", () => {
